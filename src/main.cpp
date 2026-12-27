@@ -1,71 +1,60 @@
-#include "Blockchain.h"
-#include "Miner.h"
-
-#include <charconv>
 #include <chrono>
+#include <cstddef>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <thread>
-
-int parseNumber(std::string_view text) {
-    int value;
-    const auto end = text.data() + text.size();
-    const auto parsed = std::from_chars(text.data(), end, value);
-    if (parsed.ec != std::errc{} || parsed.ptr != end || value < 0) {
-        throw std::invalid_argument("Expected a non-negative integer");
-    }
-    return value;
-}
+#include "Blockchain.hpp"
+#include "Config.hpp"
+#include "MinerFactory.hpp"
 
 int main(int argc, char* argv[]) {
     using namespace std::chrono;
     try {
-        const std::string mode = argc > 1 ? argv[1] : "sequential";
-        const int difficulty = argc > 2 ? parseNumber(argv[2]) : 3;
-        const int count = argc > 3 ? parseNumber(argv[3]) : 2;
-        unsigned int threads = 1;
-        if (mode == "threads") {
-            threads = std::thread::hardware_concurrency();
-            if (threads == 0) {
-                threads = 1;
-            }
-            if (argc > 4) {
-                threads = parseNumber(argv[4]);
-            }
-        }
-        if ((mode != "sequential" && mode != "threads") || difficulty > 64 || count == 0
-            || threads == 0 || argc > 5 || (mode == "sequential" && argc > 4)) {
-            throw std::invalid_argument("Invalid mode, difficulty, block count or thread count");
-        }
+        const Config cfg = parseConfig(argc, argv);
+        const auto initialDifficulty = cfg.initialDifficulty;
+        const auto blockCount        = cfg.blockCount;
+        const auto workerCount       = cfg.workerCount;
 
-        Blockchain chain;
+        Blockchain chain(initialDifficulty);
+        const std::unique_ptr<Miner> miner = MinerFactory::create(cfg.mode, workerCount);
+
         steady_clock::duration elapsed{};
-        std::cout << "mode=" << mode << " difficulty=" << difficulty
-                  << " blocks=" << count << " threads=" << threads << '\n';
-        for (int i = 0; i < count; ++i) {
-            const auto timestamp = duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
-            const auto candidate = chain.createCandidate("Loan " + std::to_string(i + 1), difficulty, timestamp);
+        std::cout << "• Blockchain (mode = " << modeToString(cfg.mode)
+                  << ", initial difficulty = " << static_cast<unsigned int>(initialDifficulty)
+                  << ", blocks = " << blockCount
+                  << ", threads = " << workerCount << ")\n";
+
+        for (std::size_t i = 0; i < blockCount; ++i) {
+            const auto timestamp = static_cast<std::int64_t>(
+                duration_cast<seconds>(system_clock::now().time_since_epoch()).count());
+            const auto candidate = chain.createCandidate("Loan " + std::to_string(i + 1), timestamp);
 
             const auto start = steady_clock::now();
-            const Block block = mode == "sequential" ? Miner::mineSequential(candidate)
-                                                    : Miner::mineParallel(candidate, threads);
+            const Block block = miner->mine(candidate);
             elapsed += steady_clock::now() - start;
 
-            if (!chain.addBlock(block)) {
+            if (!chain.appendBlock(block))
                 throw std::runtime_error("Mined block rejected");
-            }
-            std::cout << "Block " << block.index << " data=" << block.data
-                      << " timestamp=" << block.timestamp << " nonce=" << block.nonce
-                      << " hash=" << block.hash << '\n';
+
+            std::cout << "• Block " << block.index << " (...)\n";
         }
+
         const bool valid = chain.validateChain();
-        std::cout << "SUMMARY mode=" << mode << " threads=" << threads << " difficulty=" << difficulty
-                  << " blocks=" << count << " mining_us=" << duration_cast<microseconds>(elapsed).count()
+        std::cout << "• Blockchain Summary"
+                  << " mode=" << modeToString(cfg.mode)
+                  << " threads=" << workerCount
+                  << " initial_difficulty=" << static_cast<unsigned int>(initialDifficulty)
+                  << " difficulty=" << static_cast<unsigned int>(chain.tip().difficulty)
+                  << " blocks=" << blockCount
+                  << " mining_us=" << duration_cast<microseconds>(elapsed).count()
                   << " valid=" << valid << '\n';
+
         return valid ? 0 : 1;
     } catch (const std::exception& e) {
-        std::cerr << e.what() << "\nUsage: PPR_projektna [sequential|threads] [difficulty] [blocks] [threads only in threads mode]\n";
+        std::cerr << e.what() << '\n' << usageString();
         return 1;
     }
 }

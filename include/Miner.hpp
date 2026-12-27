@@ -1,0 +1,68 @@
+#pragma once
+#include <cstddef>
+#include <limits>
+#include <stdexcept>
+#include "Block.hpp"
+
+struct NonceRange {
+    std::uint64_t start  = 0;
+    std::uint64_t stride = 1;
+    std::uint64_t limit  = std::numeric_limits<std::uint64_t>::max();
+};
+
+struct MiningResult {
+    std::uint64_t nonce = std::numeric_limits<std::uint64_t>::max(); // sentinel
+    Block block;
+    bool found = false;
+
+    explicit operator bool() const noexcept { return found; }
+};
+
+class Miner {
+public:
+    virtual ~Miner() = default;
+    [[nodiscard]] virtual MiningResult tryMine(const Block& candidate) const = 0;
+
+    [[nodiscard]] Block mine(const Block& candidate) const {
+        MiningResult mr = tryMine(candidate);
+        if (!mr) throw std::overflow_error("No valid nonce found");
+        return mr.block;
+    }
+
+protected:
+    explicit Miner(const NonceRange &range = {}) : nonce_range_(range) {
+        if (nonce_range_.stride == 0) throw std::invalid_argument("NonceRange stride must be positive");
+    }
+    [[nodiscard]] const NonceRange& range() const noexcept { return nonce_range_; }
+
+private:
+    NonceRange nonce_range_;
+};
+
+class SequentialMiner final : public Miner {
+public:
+    explicit SequentialMiner(const NonceRange &range = {}) : Miner(range) {}
+    [[nodiscard]] MiningResult tryMine(const Block& candidate) const override;
+};
+
+class ThreadedMiner final : public Miner {
+public:
+    ThreadedMiner(std::size_t workerCount, const NonceRange &range = {})
+    : Miner(range), workerCount(workerCount) {
+        if (workerCount == 0) throw std::invalid_argument("Number of workers must be positive");
+    }
+    [[nodiscard]] MiningResult tryMine(const Block& candidate) const override;
+
+private:
+    std::size_t workerCount;
+};
+
+//// TODO(MPI):
+/*
+class MPIMiner final : public Miner {
+public:
+    ...
+private:
+    ...
+}
+*/

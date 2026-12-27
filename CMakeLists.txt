@@ -12,7 +12,7 @@ endif()
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(Threads REQUIRED)
 
-add_library(blockchain_core src/Block.cpp src/Blockchain.cpp src/Miner.cpp)
+add_library(blockchain_core src/Block.cpp src/Blockchain.cpp src/Config.cpp src/Miner.cpp src/MinerFactory.cpp)
 target_include_directories(blockchain_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 target_link_libraries(blockchain_core PUBLIC OpenSSL::Crypto Threads::Threads)
 
