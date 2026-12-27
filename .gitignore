@@ -7,6 +7,7 @@
 build/
 cmake-build-*/
 cmake-build-*/*
+build-release/
 
 # CMake generated
 CMakeCache.txt

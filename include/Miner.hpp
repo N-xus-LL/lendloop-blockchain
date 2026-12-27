@@ -57,12 +57,17 @@ private:
     std::size_t workerCount;
 };
 
-//// TODO(MPI):
-/*
 class MPIMiner final : public Miner {
 public:
-    ...
+    MPIMiner(std::size_t workerCount, int rank, int worldSize, const NonceRange &range = {})
+    : Miner(range), workerCount(workerCount), rank(rank), worldSize(worldSize) {
+        if (workerCount == 0) throw std::invalid_argument("Number of workers must be positive");
+        if (worldSize <= 0 || rank < 0 || rank >= worldSize)
+            throw std::invalid_argument("Invalid MPI rank or world size");
+    }
+    [[nodiscard]] MiningResult tryMine(const Block& candidate) const override;
 private:
-    ...
-}
-*/
+    std::size_t workerCount;
+    int rank;
+    int worldSize;
+};

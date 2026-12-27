@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "BlockSerialization.hpp"
 #include "Blockchain.hpp"
 #include "Config.hpp"
 #include "Miner.hpp"
@@ -37,6 +38,28 @@ struct Argv {
     [[nodiscard]] int argc() const { return static_cast<int>(argv.size()); }
 };
 
+void testBlockSerialization() {
+    Block original(42, -123456789, std::string("Loan\0Event", 10), "prev-hash", 7);
+    original.nonce = 987654321;
+    original.hash = std::string(64, 'a');
+
+    const auto packed = packBlock(original);
+    const Block restored = unpackBlock(packed);
+    check(restored.index == original.index, "Serialization changed block index");
+    check(restored.nonce == original.nonce, "Serialization changed block nonce");
+    check(restored.timestamp == original.timestamp, "Serialization changed timestamp");
+    check(restored.data == original.data, "Serialization changed block data");
+    check(restored.previousHash == original.previousHash, "Serialization changed previous hash");
+    check(restored.hash == original.hash, "Serialization changed block hash");
+    check(restored.difficulty == original.difficulty, "Serialization changed difficulty");
+
+    auto truncated = packed;
+    truncated.pop_back();
+    try {
+        (void)unpackBlock(truncated);
+        check(false, "Accepted a truncated packed block");
+    } catch (const std::invalid_argument&) {}
+}
 
 void testMining() {
     // SHA-256 of "12loan34567089", calculated independently of the block code
@@ -49,9 +72,9 @@ void testMining() {
     check(chain.validateChain() && chain.tip().index == 0 && chain.tip().previousHash == "0",
           "Invalid genesis");
 
-    auto sequentialMiner   = MinerFactory::create(Mode::Sequential, 1);
-    auto singleWorkerMiner = MinerFactory::create(Mode::Threads, 1);
-    auto threadedMiner     = MinerFactory::create(Mode::Threads, 4);
+    auto sequentialMiner   = MinerFactory::create(Mode::Sequential, 1, 0, 1);
+    auto singleWorkerMiner = MinerFactory::create(Mode::Threads, 1, 0, 1);
+    auto threadedMiner     = MinerFactory::create(Mode::Threads, 4, 0, 1);
 
     check(dynamic_cast<SequentialMiner*>(sequentialMiner.get()) != nullptr,
           "Factory did not create the sequential strategy");
@@ -142,26 +165,25 @@ void testRejection() {
 
 void testMinerFactory() {
     try {
-        (void)MinerFactory::create(Mode::Threads, 0);
+        (void)MinerFactory::create(Mode::Threads, 0, 0, 1);
         check(false, "Accepted zero workers");
     } catch (const std::invalid_argument&) {}
 
     try {
-        (void)MinerFactory::create(Mode::Sequential, 0);
+        (void)MinerFactory::create(Mode::Sequential, 0, 0, 1);
         check(false, "Accepted zero workers for sequential mode");
     } catch (const std::invalid_argument&) {}
 
-    try {
-        (void)MinerFactory::create(Mode::MPI, 1);
-        check(false, "Accepted an unsupported mining mode");
-    } catch (const std::logic_error&) {}
+    auto mpi = MinerFactory::create(Mode::MPI, 1, 0, 1);
+    check(dynamic_cast<MPIMiner*>(mpi.get()) != nullptr,
+          "Factory did not create the MPI strategy");
 
     // Sequential mode ignores workerCount (it's always 1 internally)
-    auto seq = MinerFactory::create(Mode::Sequential, 1);
+    auto seq = MinerFactory::create(Mode::Sequential, 1, 0, 1);
     check(dynamic_cast<SequentialMiner*>(seq.get()) != nullptr,
           "Sequential factory returned wrong type");
 
-    auto thr = MinerFactory::create(Mode::Threads, 2);
+    auto thr = MinerFactory::create(Mode::Threads, 2, 0, 1);
     check(dynamic_cast<ThreadedMiner*>(thr.get()) != nullptr,
           "Threads factory returned wrong type");
 }
@@ -207,12 +229,13 @@ void testConfig() {
         check(cfg.workerCountExplicit, "Explicit flag not set");
     }
 
-    // MPI mode parses (implementation comes later; config grammar is shared)
+    // MPI mode parses
     {
         Argv args({"prog", "mpi", "4", "2"});
         const Config cfg = parseConfig(args.argc(), args.argv.data());
         check(cfg.mode == Mode::MPI, "Wrong mode parsed");
         check(cfg.workerCount >= 1, "MPI default worker count not set");
+        check(!cfg.workerCountExplicit, "Explicit flag set");
     }
 
     // Unknown mode → rejected
@@ -331,6 +354,7 @@ int main() {
         testMinerFactory();
         testConfig();
         testAdaptiveDifficulty();
+        testBlockSerialization();
         std::cout << "All blockchain checks passed!\n";
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

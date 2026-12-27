@@ -11,10 +11,11 @@ if(MINGW AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/mingw64" AND NOT OPENSSL_
 endif()
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(Threads REQUIRED)
+find_package(MPI REQUIRED COMPONENTS CXX)
 
-add_library(blockchain_core src/Block.cpp src/Blockchain.cpp src/Config.cpp src/Miner.cpp src/MinerFactory.cpp)
+add_library(blockchain_core src/Block.cpp src/BlockSerialization.cpp src/Blockchain.cpp src/Config.cpp src/Miner.cpp src/MinerFactory.cpp)
 target_include_directories(blockchain_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(blockchain_core PUBLIC OpenSSL::Crypto Threads::Threads)
+target_link_libraries(blockchain_core PUBLIC OpenSSL::Crypto Threads::Threads MPI::MPI_CXX)
 
 add_executable(PPR_projektna src/main.cpp)
 target_link_libraries(PPR_projektna PRIVATE blockchain_core)
@@ -25,4 +26,24 @@ if(BUILD_TESTING)
     add_executable(blockchain_tests tests/tests.cpp)
     target_link_libraries(blockchain_tests PRIVATE blockchain_core)
     add_test(NAME blockchain_tests COMMAND blockchain_tests)
+
+    add_executable(blockchain_mpi_tests tests/mpi_tests.cpp)
+    target_link_libraries(blockchain_mpi_tests PRIVATE blockchain_core)
+
+    foreach(process_count IN ITEMS 2 4)
+        add_test(
+            NAME blockchain_mpi_tests_${process_count}_ranks
+            COMMAND
+                ${MPIEXEC_EXECUTABLE}
+                ${MPIEXEC_NUMPROC_FLAG} ${process_count}
+                ${MPIEXEC_PREFLAGS}
+                $<TARGET_FILE:blockchain_mpi_tests>
+                ${MPIEXEC_POSTFLAGS}
+        )
+        set_tests_properties(blockchain_mpi_tests_${process_count}_ranks PROPERTIES
+            PROCESSORS ${process_count}
+            TIMEOUT 60
+            ENVIRONMENT "OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
+        )
+    endforeach()
 endif()
