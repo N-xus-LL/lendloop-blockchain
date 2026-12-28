@@ -12,8 +12,8 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <thread>
+#include <variant>
 #include <vector>
 #include "BlockSerialization.hpp"
 #include "Blockchain.hpp"
@@ -21,6 +21,7 @@
 #include "Miner.hpp"
 #include "MinerFactory.hpp"
 #include "Separators.hpp"
+#include "TestReporting.hpp"
 
 namespace {
 
@@ -47,7 +48,7 @@ struct Args {
         for (std::string& s : storage) argv.push_back(s.data());
     }
 
-    [[nodiscard]] int argc() const { return static_cast<int>(argv.size()); }
+    [[nodiscard]] std::size_t argc() const { return argv.size(); }
 };
 
 void testBlockSerialization() {
@@ -84,9 +85,9 @@ void testMining() {
     check(chain.validateChain() && chain.tip().index == 0 && chain.tip().previousHash == "0",
           "Invalid genesis");
 
-    auto sequentialMiner   = MinerFactory::create(Mode::Sequential, 1, 0, 1);
-    auto singleWorkerMiner = MinerFactory::create(Mode::Threads, 1, 0, 1);
-    auto threadedMiner     = MinerFactory::create(Mode::Threads, 4, 0, 1);
+    auto sequentialMiner   = MinerFactory::create(SequentialMiningSettings{});
+    auto singleWorkerMiner = MinerFactory::create(ThreadedMiningSettings{1});
+    auto threadedMiner     = MinerFactory::create(ThreadedMiningSettings{4});
 
     check(dynamic_cast<SequentialMiner*>(sequentialMiner.get()) != nullptr,
           "Factory did not create the sequential strategy");
@@ -150,7 +151,7 @@ Block candidateWithNonceHashes(
 }
 
 void testNonceRangeArithmetic() {
-    const std::uint64_t maximumNonce = std::numeric_limits<std::uint64_t>::max();
+    constexpr std::uint64_t maximumNonce = std::numeric_limits<std::uint64_t>::max();
     const Block startOverflowCandidate = candidateWithNonceHashes(1, 8, {9, 10});
 
     const MiningResult sequentialResult = SequentialMiner(NonceRange{10, maximumNonce, 20})
@@ -161,7 +162,7 @@ void testNonceRangeArithmetic() {
         .tryMine(startOverflowCandidate);
     check(!startOverflowResult.found, "Threaded miner wrapped a worker starting nonce");
 
-    const std::uint64_t overflowingStride = maximumNonce / 2 + 6;
+    constexpr std::uint64_t overflowingStride = maximumNonce / 2 + 6;
     const Block stepOverflowCandidate = candidateWithNonceHashes(1, 10, {0});
     const MiningResult stepOverflowResult = ThreadedMiner(2, NonceRange{0, overflowingStride, 20})
         .tryMine(stepOverflowCandidate);
@@ -217,25 +218,19 @@ void testRejection() {
 
 void testMinerFactory() {
     try {
-        (void)MinerFactory::create(Mode::Threads, 0, 0, 1);
+        (void)MinerFactory::create(ThreadedMiningSettings{0});
         check(false, "Accepted zero workers");
     } catch (const std::invalid_argument&) {}
 
-    try {
-        (void)MinerFactory::create(Mode::Sequential, 0, 0, 1);
-        check(false, "Accepted zero workers for sequential mode");
-    } catch (const std::invalid_argument&) {}
-
-    auto mpi = MinerFactory::create(Mode::MPI, 1, 0, 1);
+    auto mpi = MinerFactory::create(MpiMiningSettings{1}, 0, 1);
     check(dynamic_cast<MPIMiner*>(mpi.get()) != nullptr,
           "Factory did not create the MPI strategy");
 
-    // Sequential mode ignores workerCount (it's always 1 internally)
-    auto seq = MinerFactory::create(Mode::Sequential, 1, 0, 1);
+    auto seq = MinerFactory::create(SequentialMiningSettings{});
     check(dynamic_cast<SequentialMiner*>(seq.get()) != nullptr,
           "Sequential factory returned wrong type");
 
-    auto thr = MinerFactory::create(Mode::Threads, 2, 0, 1);
+    auto thr = MinerFactory::create(ThreadedMiningSettings{2});
     check(dynamic_cast<ThreadedMiner*>(thr.get()) != nullptr,
           "Threads factory returned wrong type");
 }
@@ -245,11 +240,11 @@ void testConfig() {
     {
         Args args({"prog"});
         const Config cfg = parseConfig(args.argc(), args.argv.data());
-        check(cfg.mode == Mode::Sequential, "Default mode should be sequential");
+        check(std::holds_alternative<SequentialMiningSettings>(cfg.miningStrategy),
+              "Default strategy should be sequential");
         check(cfg.initialDifficulty == 3, "Default difficulty should be 3");
         check(cfg.blockCount == 2, "Default block count should be 2");
-        check(cfg.workerCount == 1, "Default worker count should be 1");
-        check(!cfg.workerCountExplicit, "Default should not mark worker count explicit");
+        check(miningWorkerCount(cfg.miningStrategy) == 1, "Default worker count should be 1");
     }
 
     // Sequential with an explicit worker count → rejected
@@ -265,29 +260,26 @@ void testConfig() {
     {
         Args args({"prog", "threads"});
         const Config cfg = parseConfig(args.argc(), args.argv.data());
-        check(cfg.mode == Mode::Threads, "Wrong mode parsed");
-        check(cfg.workerCount >= 1, "Default worker count not set");
-        check(!cfg.workerCountExplicit, "Explicit flag wrongly set");
+        check(std::holds_alternative<ThreadedMiningSettings>(cfg.miningStrategy), "Wrong strategy parsed");
+        check(miningWorkerCount(cfg.miningStrategy) >= 1, "Default worker count not set");
     }
 
     // Threads with explicit worker count → honored
     {
         Args args({"prog", "threads", "2", "3", "7"});
         const Config cfg = parseConfig(args.argc(), args.argv.data());
-        check(cfg.mode == Mode::Threads, "Wrong mode parsed");
+        check(std::holds_alternative<ThreadedMiningSettings>(cfg.miningStrategy), "Wrong strategy parsed");
         check(cfg.initialDifficulty == 2, "Wrong difficulty");
         check(cfg.blockCount == 3, "Wrong block count");
-        check(cfg.workerCount == 7, "Wrong worker count");
-        check(cfg.workerCountExplicit, "Explicit flag not set");
+        check(miningWorkerCount(cfg.miningStrategy) == 7, "Wrong worker count");
     }
 
     // MPI mode parses
     {
         Args args({"prog", "mpi", "4", "2"});
         const Config cfg = parseConfig(args.argc(), args.argv.data());
-        check(cfg.mode == Mode::MPI, "Wrong mode parsed");
-        check(cfg.workerCount >= 1, "MPI default worker count not set");
-        check(!cfg.workerCountExplicit, "Explicit flag set");
+        check(std::holds_alternative<MpiMiningSettings>(cfg.miningStrategy), "Wrong strategy parsed");
+        check(miningWorkerCount(cfg.miningStrategy) >= 1, "MPI default worker count not set");
     }
 
     // Unknown mode → rejected
@@ -420,43 +412,10 @@ struct Test {
     std::string failure_message;
 };
 
-std::string formatTestLine(
-    const Test& test,
-    const std::string& status,
-    const std::size_t outputLength,
-    const std::size_t longestName,
-    const std::string& leaderFill = {}
-) {
-    std::string line = "• " + test.name + ": ";
-    line.append(longestName - test.name.size(), ' ');
-
-    if (line.size() >= outputLength) {
-        line.resize(outputLength);
-        return line;
-    }
-
-    const std::size_t resultWidth = outputLength - line.size();
-    if (status.size() > resultWidth) line.append(status, 0, resultWidth);
-    else {
-        line.append(resultWidth - status.size(), ' ');
-        if (!leaderFill.empty()) line.append(leaderFill + " ");
-        line += status;
-    }
-
-    return line;
-}
-
 std::size_t longestTestName(const std::vector<Test>& tests) {
     std::size_t longestName = 0;
     for (const Test& test : tests) longestName = std::max(longestName, test.name.size());
     return longestName;
-}
-
-std::size_t defaultOutputLength(const std::size_t longestName) {
-    constexpr std::size_t prefixLength = std::string_view("• ").size();
-    constexpr std::size_t resultSeparatorLength = std::string_view(": ").size();
-    constexpr std::size_t longestResultLength = std::string_view("SUCCESS").size();
-    return prefixLength + longestName + resultSeparatorLength + longestResultLength;
 }
 
 void runTest(Test& test, const std::size_t defaultLength, const std::size_t longestName) {
@@ -466,7 +425,8 @@ void runTest(Test& test, const std::size_t defaultLength, const std::size_t long
         constexpr std::array frames{"   ", ".  ", ".. ", "...", " ..", "  .", "   "};
         std::size_t frame = 0;
         while (running.load(std::memory_order_relaxed)) {
-            std::cout << '\r' << formatTestLine(test, frames[frame], outputLength, longestName) << std::flush;
+            std::cout << '\r' << test_reporting::formatTestLine(
+                test.name, frames[frame], outputLength, longestName) << std::flush;
             frame = (frame + 1) % frames.size();
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
@@ -488,7 +448,8 @@ void runTest(Test& test, const std::size_t defaultLength, const std::size_t long
 
     std::ostringstream result;
     result << test.result;
-    std::cout << '\r' << formatTestLine(test, result.str(), outputLength, longestName) << '\n';
+    std::cout << '\r' << test_reporting::formatTestLine(
+        test.name, result.str(), outputLength, longestName) << '\n';
     if (test.result == TestResult::Failure) std::cout << "  " << test.failure_message << '\n';
 }
 
@@ -510,7 +471,7 @@ int main() {
         << "LOOPCHAIN – TESTS" << '\n'
         << separators::separator_minor << '\n';
     const std::size_t longestName = longestTestName(tests);
-    const std::size_t outputLength = defaultOutputLength(longestName);
+    const std::size_t outputLength = test_reporting::defaultOutputLength(longestName);
     for (Test& test : tests) runTest(test, outputLength, longestName);
 
     std::size_t passedTests = 0;

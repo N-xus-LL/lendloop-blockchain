@@ -2,9 +2,7 @@
 #include <openssl/evp.h>
 #include <stdexcept>
 #include <utility>
-
 #include "Block.hpp"
-
 
 Block::Block(
     std::uint64_t index, std::int64_t timestamp, std::string data,

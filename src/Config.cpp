@@ -23,22 +23,19 @@ std::size_t parsePositiveSize(std::string_view text) {
     return value;
 }
 
-Mode parseMode(std::string_view text) {
-    if (text == "sequential") return Mode::Sequential;
-    if (text == "threads")    return Mode::Threads;
-    if (text == "mpi")        return Mode::MPI;
+void validateStrategyName(std::string_view text) {
+    if (text == "sequential" || text == "threads" || text == "mpi") return;
     throw std::invalid_argument("Unknown mode: " + std::string(text));
 }
 
 } // namespace
 
-std::string_view modeToString(Mode mode) noexcept {
-    switch (mode) {
-        case Mode::Sequential: return "sequential";
-        case Mode::Threads:    return "threads";
-        case Mode::MPI:        return "mpi";
-    }
-    return "unknown";   // unreachable; satisfies -Wreturn-type
+std::string_view miningStrategyName(const MiningStrategy& strategy) noexcept {
+    return std::visit([](const auto& settings) { return settings.name; }, strategy);
+}
+
+std::size_t miningWorkerCount(const MiningStrategy& strategy) noexcept {
+    return std::visit([](const auto& settings) { return settings.workerCount(); }, strategy);
 }
 
 const char* usageString() noexcept {
@@ -48,36 +45,35 @@ const char* usageString() noexcept {
         "  workers is only valid for threads and mpi modes\n";
 }
 
-Config parseConfig(int argc, char* argv[]) {
+Config parseConfig(const std::size_t argc, char* argv[]) {
     Config cfg;
 
     if (argc > 5) throw std::invalid_argument("Too many arguments");
-    if (argc > 1) cfg.mode = parseMode(argv[1]);
+    const std::string_view strategyName = argc > 1 ? argv[1] : "sequential";
+    validateStrategyName(strategyName);
     if (argc > 2) {
         const std::uint64_t d = parseNumber(argv[2]);
         if (d > 64) throw std::invalid_argument("Difficulty must be between 0 and 64");
         cfg.initialDifficulty = static_cast<std::uint8_t>(d);
     }
     if (argc > 3) cfg.blockCount = parsePositiveSize(argv[3]);
-    if (argc > 4) {
-        cfg.workerCount = parsePositiveSize(argv[4]);
-        cfg.workerCountExplicit = true;
-    }
 
-    // Per-mode rules - this is the only place the grammar differs by mode
-    switch (cfg.mode) {
-        case Mode::Sequential:
-            if (cfg.workerCountExplicit)
-                throw std::invalid_argument("Sequential mode takes no worker count");
-            cfg.workerCount = 1;
-            break;
-        case Mode::Threads:
-        case Mode::MPI:
-            if (!cfg.workerCountExplicit) {
-                unsigned hc = std::thread::hardware_concurrency();
-                cfg.workerCount = hc > 0 ? hc : 1;
-            }
-            break;
+    const bool workerCountExplicit = argc > 4;
+    const std::size_t workerCount = workerCountExplicit ? parsePositiveSize(argv[4]) : 0;
+    if (strategyName == "sequential") {
+        if (workerCountExplicit)
+            throw std::invalid_argument("Sequential mode takes no worker count");
+        cfg.miningStrategy = SequentialMiningSettings{};
+    } else {
+        const std::size_t hardwareConcurrency =
+            static_cast<std::size_t>(std::thread::hardware_concurrency());
+        const std::size_t defaultWorkerCount =
+            hardwareConcurrency != 0 ? hardwareConcurrency : std::size_t{1};
+        const std::size_t selectedWorkerCount = workerCountExplicit ? workerCount : defaultWorkerCount;
+        if (strategyName == "threads")
+            cfg.miningStrategy = ThreadedMiningSettings{selectedWorkerCount};
+        else
+            cfg.miningStrategy = MpiMiningSettings{selectedWorkerCount};
     }
 
     return cfg;

@@ -5,5 +5,11 @@
 
 class MinerFactory {
 public:
-    [[nodiscard]] static std::unique_ptr<Miner> create(Mode mode, std::size_t workerCount, int rank, int worldSize);
+    [[nodiscard]] static std::unique_ptr<Miner> create(const SequentialMiningSettings& settings);
+    [[nodiscard]] static std::unique_ptr<Miner> create(const ThreadedMiningSettings& settings);
+    [[nodiscard]] static std::unique_ptr<Miner> create(
+        const MpiMiningSettings& settings,
+        MpiRank rank,
+        MpiWorldSize worldSize
+    );
 };

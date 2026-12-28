@@ -1,16 +1,18 @@
-#include "BlockSerialization.hpp"
-
 #include <bit>
 #include <cstddef>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include "BlockSerialization.hpp"
 
 namespace {
 
 void appendU64(std::vector<std::uint8_t>& out, std::uint64_t value) {
-    for (int shift = 56; shift >= 0; shift -= 8)
+    for (std::size_t byteIndex = 0; byteIndex < sizeof(value); ++byteIndex) {
+        const std::size_t shift = (sizeof(value) - 1 - byteIndex) * 8;
         out.push_back(static_cast<std::uint8_t>((value >> shift) & 0xffU));
+    }
 }
 
 std::uint64_t readU64(const std::vector<std::uint8_t>& bytes, std::size_t& offset) {
@@ -18,21 +20,23 @@ std::uint64_t readU64(const std::vector<std::uint8_t>& bytes, std::size_t& offse
         throw std::invalid_argument("Malformed packed block: truncated integer");
 
     std::uint64_t value = 0;
-    for (int i = 0; i < 8; ++i)
+    for (std::size_t byteIndex = 0; byteIndex < sizeof(value); ++byteIndex)
         value = (value << 8) | bytes[offset++];
     return value;
 }
 
 void appendString(std::vector<std::uint8_t>& out, const std::string& value) {
+    if (std::cmp_greater(value.size(), std::numeric_limits<std::uint64_t>::max()))
+        throw std::length_error("Block string is too large to serialize");
     appendU64(out, static_cast<std::uint64_t>(value.size()));
     out.insert(out.end(), value.begin(), value.end());
 }
 
 std::string readString(const std::vector<std::uint8_t>& bytes, std::size_t& offset) {
     const std::uint64_t length = readU64(bytes, offset);
-    if (length > static_cast<std::uint64_t>(bytes.size() - offset))
+    if (std::cmp_greater(length, bytes.size() - offset))
         throw std::invalid_argument("Malformed packed block: truncated string");
-    if (length > static_cast<std::uint64_t>(std::numeric_limits<std::size_t>::max()))
+    if (std::cmp_greater(length, std::numeric_limits<std::size_t>::max()))
         throw std::invalid_argument("Malformed packed block: string is too large");
 
     const auto count = static_cast<std::size_t>(length);

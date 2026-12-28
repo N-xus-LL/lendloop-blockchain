@@ -36,24 +36,14 @@ if(BUILD_TESTING)
     set_target_properties(LoopChain-Tests PROPERTIES OUTPUT_NAME "loopchain-tests")
     add_test(NAME "LoopChain – Tests" COMMAND LoopChain-Tests)
 
-    add_executable(blockchain_mpi_tests tests/mpi_tests.cpp ${LOOPCHAIN_CORE_SOURCES})
-    target_include_directories(blockchain_mpi_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-    target_link_libraries(blockchain_mpi_tests PRIVATE OpenSSL::Crypto Threads::Threads MPI::MPI_CXX)
-
-    foreach(process_count IN ITEMS 2 4)
-        add_test(
-            NAME blockchain_mpi_tests_${process_count}_ranks
-            COMMAND
-                ${MPIEXEC_EXECUTABLE}
-                ${MPIEXEC_NUMPROC_FLAG} ${process_count}
-                ${MPIEXEC_PREFLAGS}
-                $<TARGET_FILE:blockchain_mpi_tests>
-                ${MPIEXEC_POSTFLAGS}
-        )
-        set_tests_properties(blockchain_mpi_tests_${process_count}_ranks PROPERTIES
-            PROCESSORS ${process_count}
-            TIMEOUT 60
-            ENVIRONMENT "OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
-        )
-    endforeach()
+    add_executable(LoopChain-Tests-MPI tests/Tests_MPI.cpp ${LOOPCHAIN_CORE_SOURCES})
+    target_include_directories(LoopChain-Tests-MPI PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(LoopChain-Tests-MPI PRIVATE OpenSSL::Crypto Threads::Threads MPI::MPI_CXX)
+    set_target_properties(LoopChain-Tests-MPI PROPERTIES OUTPUT_NAME "loopchain-tests-mpi")
+    add_test(NAME "LoopChain – MPI Tests" COMMAND LoopChain-Tests-MPI)
+    set_tests_properties("LoopChain – MPI Tests" PROPERTIES
+        PROCESSORS 4
+        TIMEOUT 120
+        ENVIRONMENT "OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
+    )
 endif()

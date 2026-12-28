@@ -5,6 +5,9 @@
 #include <stdexcept>
 #include "Block.hpp"
 
+using MpiRank = std::uint32_t;
+using MpiWorldSize = std::uint32_t;
+
 struct NonceRange {
     std::uint64_t start  = 0;
     std::uint64_t stride = 1;
@@ -60,15 +63,15 @@ private:
 
 class MPIMiner final : public Miner {
 public:
-    MPIMiner(std::size_t workerCount, int rank, int worldSize, const NonceRange &range = {})
-    : Miner(range), workerCount(workerCount), rank(rank), worldSize(worldSize) {
+    MPIMiner(std::size_t workerCount, MpiRank rank, MpiWorldSize worldSize, const NonceRange &range = {})
+    : Miner(range), workerCount_(workerCount), rank_(rank), worldSize_(worldSize) {
         if (workerCount == 0) throw std::invalid_argument("Number of workers must be positive");
-        if (worldSize <= 0 || rank < 0 || rank >= worldSize)
+        if (worldSize == 0 || rank >= worldSize)
             throw std::invalid_argument("Invalid MPI rank or world size");
     }
     [[nodiscard]] MiningResult tryMine(const Block& candidate) const override;
 private:
-    std::size_t workerCount;
-    int rank;
-    int worldSize;
+    std::size_t workerCount_;
+    MpiRank rank_;
+    MpiWorldSize worldSize_;
 };

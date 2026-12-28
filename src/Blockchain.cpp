@@ -1,9 +1,8 @@
 #include <algorithm>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
-
 #include "Blockchain.hpp"
-
 
 static std::uint8_t difficultyForNextBlock(
     const std::vector<Block>& chain, std::size_t existingBlockCount, std::uint8_t initialDifficulty
@@ -21,11 +20,11 @@ static std::uint8_t difficultyForNextBlock(
     const long double actualTime = static_cast<long double>(lastBlock.timestamp)
         - static_cast<long double>(adjustmentBlock.timestamp);
 
-    int difficulty = adjustmentBlock.difficulty;
+    std::int16_t difficulty = adjustmentBlock.difficulty;
     if      (actualTime < static_cast<long double>(expectedTime) / 2) ++difficulty;
     else if (actualTime > static_cast<long double>(expectedTime) * 2) --difficulty;
 
-    return static_cast<std::uint8_t>(std::clamp(difficulty, 0, 64));
+    return static_cast<std::uint8_t>(std::clamp<std::int16_t>(difficulty, 0, 64));
 }
 
 Blockchain::Blockchain(std::uint8_t initialDifficulty) : initialDifficulty(initialDifficulty) {

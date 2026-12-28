@@ -1,14 +1,17 @@
 #include "MinerFactory.hpp"
-#include <stdexcept>
 
-std::unique_ptr<Miner> MinerFactory::create(Mode mode, std::size_t workerCount, int rank, int worldSize) {
-    if (workerCount == 0) throw std::invalid_argument("Expected a positive worker count");
+std::unique_ptr<Miner> MinerFactory::create(const SequentialMiningSettings&) {
+    return std::make_unique<SequentialMiner>();
+}
 
-    switch (mode) {
-        case Mode::Sequential: return std::make_unique<SequentialMiner>();
-        case Mode::Threads:    return std::make_unique<ThreadedMiner>(workerCount);
-        case Mode::MPI:        return std::make_unique<MPIMiner>(workerCount, rank, worldSize);
-    }
+std::unique_ptr<Miner> MinerFactory::create(const ThreadedMiningSettings& settings) {
+    return std::make_unique<ThreadedMiner>(settings.workers);
+}
 
-    throw std::logic_error("Unhandled Mode");
+std::unique_ptr<Miner> MinerFactory::create(
+    const MpiMiningSettings& settings,
+    const MpiRank rank,
+    const MpiWorldSize worldSize
+) {
+    return std::make_unique<MPIMiner>(settings.workers, rank, worldSize);
 }

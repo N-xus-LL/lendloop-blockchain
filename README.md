@@ -91,15 +91,15 @@ The program prints each mined block and a final summary. For example, a successf
 
 ## Tests
 
-Run `LoopChain-Tests` in CLion or use CTest from your build directory. The executable is named `loopchain-tests`.
+Run `LoopChain-Tests` or `LoopChain-Tests-MPI` directly in CLion. The executables are named `loopchain-tests` and `loopchain-tests-mpi`; the MPI test runner starts its own 2- and 4-rank test runs.
 
 ```sh
 ctest --test-dir build-release --output-on-failure
 ```
 
-CTest runs the regular `LoopChain – Tests` suite and MPI integration tests launched with 2 and 4 processes. The regular tests cover SHA-256 encoding, genesis, sequential and threaded mining, factory mode selection, adaptive-difficulty boundaries and consecutive windows, block rejection, and block serialization. The MPI tests cover candidate broadcast from rank 0, repeated mining rounds, identical winning blocks on all ranks, invalid constructor arguments, and collective nonce-range exhaustion.
+CTest runs the regular `LoopChain – Tests` suite and `LoopChain – MPI Tests`. The regular tests cover SHA-256 encoding, genesis, sequential and threaded mining, factory mode selection, adaptive-difficulty boundaries and consecutive windows, block rejection, and block serialization. The MPI tests cover candidate broadcast from rank 0, repeated mining rounds, identical winning blocks on all ranks, invalid constructor arguments, and collective nonce-range exhaustion with both 2 and 4 ranks. The MPI test executable can also be started directly without an `mpiexec` command.
 
-Tests are enabled by default. Configure with `-DBUILD_TESTING=OFF` to skip building them. MPI tests require an MPI implementation and its process launcher (for example, `mpirun` from Open MPI).
+Tests are enabled by default. Configure with `-DBUILD_TESTING=OFF` to skip building them. MPI tests require an MPI implementation that supports dynamic process spawning.
 
 <hr>
 
