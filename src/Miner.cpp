@@ -1,11 +1,143 @@
 #include <atomic>
 #include <exception>
+#include <chrono>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
 #include <utility>
 #include <vector>
+#include <mpi.h>
+#include <climits>
+#include <future>
+#include <cstdint>
 #include "Miner.hpp"
+#include "BlockSerialization.hpp"
+
+namespace {
+
+std::uint64_t checkedMultiply(std::uint64_t a, std::uint64_t b, const char* message) {
+    if (a != 0 && b > std::numeric_limits<std::uint64_t>::max() / a)
+        throw std::overflow_error(message);
+    return a * b;
+}
+
+std::uint64_t checkedAdd(std::uint64_t a, std::uint64_t b, const char* message) {
+    if (b > std::numeric_limits<std::uint64_t>::max() - a)
+        throw std::overflow_error(message);
+    return a + b;
+}
+
+void checkMpi(int errorCode, const char* operation) {
+    if (errorCode == MPI_SUCCESS) return;
+
+    char errorText[MPI_MAX_ERROR_STRING]{};
+    int textLength = 0;
+    MPI_Error_string(errorCode, errorText, &textLength);
+    throw std::runtime_error(std::string(operation) + " failed: " + std::string(errorText, static_cast<std::size_t>(textLength)));
+}
+
+Block broadcastBlock(const Block& rootBlock, int root, int rank) {
+    std::vector<std::uint8_t> bytes;
+    if (rank == root)
+        bytes = packBlock(rootBlock);
+
+    std::uint64_t byteCount = static_cast<std::uint64_t>(bytes.size());
+    checkMpi(MPI_Bcast(&byteCount, 1, MPI_UINT64_T, root, MPI_COMM_WORLD), "MPI_Bcast(block size)");
+
+    if (byteCount > static_cast<std::uint64_t>(INT_MAX))
+        throw std::length_error("Packed block is too large for a single MPI_Bcast");
+
+    if (rank != root)
+        bytes.resize(static_cast<std::size_t>(byteCount));
+
+    checkMpi(MPI_Bcast(bytes.data(), static_cast<int>(byteCount), MPI_BYTE, root, MPI_COMM_WORLD), "MPI_Bcast(block data)");
+
+    return unpackBlock(bytes);
+}
+
+MiningResult mineWithThreads(
+    const Block& candidate,
+    std::size_t workerCount,
+    const NonceRange& nonceRange,
+    const std::atomic<bool>* externalStop = nullptr) {
+
+    if (!candidate.hasValidDifficulty())
+        throw std::invalid_argument("Difficulty must be between 0 and 64");
+    if (workerCount == 0)
+        throw std::invalid_argument("Number of workers must be positive");
+    if (nonceRange.stride == 0)
+        throw std::invalid_argument("NonceRange stride must be positive");
+
+
+    std::atomic<bool> localStop{false};
+    std::exception_ptr error;
+    MiningResult result;
+    std::mutex resultMutex;
+
+    const auto shouldStop = [&]() {
+        return localStop.load(std::memory_order_relaxed) ||
+            (externalStop != nullptr && externalStop->load(std::memory_order_relaxed));
+    };
+
+    auto search = [&](std::uint64_t nonce) {
+        try {
+            while (!shouldStop()) {
+                if (nonce > nonceRange.limit) return;
+
+                auto hash = candidate.calculateHashForNonce(nonce);
+                if (candidate.meetsDifficulty(hash)) {
+                    if (!localStop.exchange(true, std::memory_order_acq_rel)) {
+                        std::lock_guard lock(resultMutex);
+                        result.found = true;
+                        result.nonce = nonce;
+                        result.block = candidate;
+                        result.block.nonce = nonce;
+                        result.block.hash  = std::move(hash);
+                    }
+                    return;
+                }
+
+                const std::uint64_t remaining = nonceRange.limit - nonce;
+                if (std::cmp_greater(workerCount, remaining / nonceRange.stride)) return;
+
+                const std::uint64_t step = static_cast<std::uint64_t>(workerCount) * nonceRange.stride;
+                nonce += step;
+            }
+        } catch (...) {
+            if (!localStop.exchange(true, std::memory_order_acq_rel)) {
+                std::lock_guard lock(resultMutex);
+                error = std::current_exception();
+            }
+        }
+    };
+
+    std::vector<std::thread> workers;
+    workers.reserve(workerCount);
+
+    try {
+        for (std::size_t i = 0; i < workerCount && !shouldStop(); ++i) {
+            const auto workerIndex = static_cast<std::uint64_t>(i);
+            if (workerIndex > (std::numeric_limits<std::uint64_t>::max() - nonceRange.start) / nonceRange.stride) {
+                break;
+            }
+            const std::uint64_t firstNonce = nonceRange.start + workerIndex * nonceRange.stride;
+            if (firstNonce > nonceRange.limit) break;
+            workers.emplace_back(search, firstNonce);
+        }
+    } catch (...) {
+        localStop.store(true, std::memory_order_relaxed);
+        for (auto& w : workers) if (w.joinable()) w.join();
+        throw;
+    }
+
+    for (auto& w : workers) w.join();
+
+    if (error) std::rethrow_exception(error);
+    return result;
+}
+
+} // namespace
 
 MiningResult SequentialMiner::tryMine(const Block& candidate) const {
     if (!candidate.hasValidDifficulty())
@@ -34,75 +166,105 @@ MiningResult SequentialMiner::tryMine(const Block& candidate) const {
 }
 
 MiningResult ThreadedMiner::tryMine(const Block& candidate) const {
-    if (!candidate.hasValidDifficulty())
+    return mineWithThreads(candidate, workerCount_, range());
+}
+
+MiningResult MPIMiner::tryMine(const Block& candidate) const {
+    int initialized = 0;
+    int finalized = 0;
+    checkMpi(MPI_Initialized(&initialized), "MPI_Initialized");
+    checkMpi(MPI_Finalized(&finalized), "MPI_Finalized");
+    if (!initialized || finalized)
+        throw std::logic_error("MPI is not initialized or is finalized");
+
+    int rankTest = -1;
+    int worldSizeTest = 0;
+    checkMpi(MPI_Comm_rank(MPI_COMM_WORLD, &rankTest), "MPI_Comm_rank");
+    checkMpi(MPI_Comm_size(MPI_COMM_WORLD, &worldSizeTest), "MPI_Comm_size");
+    if (rankTest != rank || worldSizeTest != worldSize)
+        throw std::logic_error("rank or world size does not match MPI_COMM_WORLD");
+
+    const Block sharedCandidate = broadcastBlock(candidate, 0, rank);
+    if (!sharedCandidate.hasValidDifficulty())
         throw std::invalid_argument("Difficulty must be between 0 and 64");
 
-    const NonceRange& r = range();
-
-    std::atomic<bool> stop{false};
-    std::exception_ptr error;
-    MiningResult result;        // written by the winning thread under `stop.exchange`
-    std::mutex resultMutex;     // needed because MiningResult has std::string
-
-    auto search = [&](std::uint64_t nonce) -> void {
-        try {
-            while (!stop.load(std::memory_order_relaxed)) {
-                if (nonce > r.limit) return;
-
-                std::string hash = candidate.calculateHashForNonce(nonce);
-                if (candidate.meetsDifficulty(hash)) {
-                    if (!stop.exchange(true, std::memory_order_acq_rel)) {
-                        std::lock_guard lock(resultMutex);
-                        result.found = true;
-                        result.nonce = nonce;
-                        result.block = candidate;
-                        result.block.nonce = nonce;
-                        result.block.hash  = std::move(hash);
-                    }
-                    return;
-                }
-
-                const std::uint64_t remaining = r.limit - nonce;
-                if (std::cmp_greater(workerCount_, remaining / r.stride)) return;
-
-                const std::uint64_t step = static_cast<std::uint64_t>(workerCount_) * r.stride;
-                nonce += step;
-            }
-        } catch (...) {
-            if (!stop.exchange(true, std::memory_order_acq_rel)) {
-                std::lock_guard lock(resultMutex);
-                error = std::current_exception();
-            }
-        }
+    const auto& baseRange = range();
+    const std::uint64_t rankOffset = checkedMultiply(
+        static_cast<std::uint64_t>(rank), baseRange.stride, "MPI nonce start overflow");
+    const std::uint64_t localStride = checkedMultiply(
+        static_cast<std::uint64_t>(worldSize), baseRange.stride, "MPI nonce stride overflow");
+    const NonceRange localRange {
+        checkedAdd(baseRange.start, rankOffset, "MPI nonce start overflow"),
+        localStride,
+        baseRange.limit
     };
 
-    std::vector<std::thread> workers;
+    std::atomic<bool> stopLocalMining{false};
+    auto miningFuture = std::async(std::launch::async, [&]() {
+        return mineWithThreads(sharedCandidate, workerCount, localRange, &stopLocalMining);
+    });
+
+    MiningResult localResult;
+    bool localMiningFinished = false;
 
     try {
-        std::uint64_t nonce = r.start;
-        for (std::size_t i = 0; i < workerCount_ && !stop.load(); ++i) {
-            if (nonce > r.limit) break;
+        while (true) {
+            if (!localMiningFinished) {
+                if (miningFuture.wait_for(std::chrono::milliseconds(2)) == std::future_status::ready) {
+                    localResult = miningFuture.get();
+                    localMiningFinished = true;
+                }
+            }
+            else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
 
-            workers.emplace_back(search, nonce);
+            int localState[2] = {
+                (localMiningFinished && localResult.found) ? 1 : 0,
+                localMiningFinished ? 1 : 0
+            };
+            int globalState[2] = {0, 0};
+            checkMpi(MPI_Allreduce(localState, globalState, 2, MPI_INT, MPI_SUM, MPI_COMM_WORLD), "MPI_Allreduce(mining status)");
 
-            if (r.stride > r.limit - nonce) break;
-            nonce += r.stride;
+            if (globalState[0] > 0) break;
+            if (globalState[1] == worldSize)
+                throw std::overflow_error("All MPI processes exhausted the nonce range, no solution found");
         }
-    } catch (...) {
-        stop = true;
-        for (std::thread& w : workers) w.join();
+    }
+    catch (...) {
+        stopLocalMining.store(true, std::memory_order_relaxed);
+        if (miningFuture.valid()) miningFuture.wait();
         throw;
     }
 
-    for (std::thread& w : workers) w.join();
+    stopLocalMining.store(true, std::memory_order_relaxed);
+    if (!localMiningFinished) {
+        localResult = miningFuture.get();
+        localMiningFinished = true;
+    }
 
-    if (error) std::rethrow_exception(error);
-    return result;  // found=false if nobody hit, caller's problem
-}
+    int candidateWinner = localResult.found ? rank : INT_MAX;
+    int winnerRank = INT_MAX;
+    checkMpi(MPI_Allreduce(&candidateWinner, &winnerRank, 1, MPI_INT, MPI_MIN, MPI_COMM_WORLD), "MPI_Allreduce(winning rank)");
 
-//// TODO(MPI):
-/*
-MiningResult MPIMiner::tryMine(const Block& candidate) const {
-    ...
+    if (winnerRank < 0 || winnerRank >= worldSize)
+        throw std::runtime_error("MPI could not identify the process that found the block");
+
+    const Block winnerBlock = broadcastBlock(localResult.found ? localResult.block : Block{}, winnerRank, rank);
+
+    const bool sameCandidate = winnerBlock.index == sharedCandidate.index
+        && winnerBlock.timestamp == sharedCandidate.timestamp
+        && winnerBlock.data == sharedCandidate.data
+        && winnerBlock.previousHash == sharedCandidate.previousHash
+        && winnerBlock.difficulty == sharedCandidate.difficulty;
+    if (!sameCandidate || winnerBlock.hash != winnerBlock.calculateHash()
+        || !winnerBlock.meetsDifficulty(winnerBlock.hash)) {
+        throw std::runtime_error("Received MPI mining result failed block validation");
+    }
+
+    MiningResult result;
+    result.found = true;
+    result.nonce = winnerBlock.nonce;
+    result.block = winnerBlock;
+    return result;
 }
-*/
