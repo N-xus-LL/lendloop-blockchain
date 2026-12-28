@@ -1,6 +1,7 @@
 #include <charconv>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include "Config.hpp"
 
@@ -42,7 +43,7 @@ std::string_view modeToString(Mode mode) noexcept {
 
 const char* usageString() noexcept {
     return
-        "Usage: PPR_projektna <mode> [difficulty 0..64] [blocks >= 1] [workers >= 1]\n"
+        "Usage: loopchain-core <mode> [difficulty 0..64] [blocks >= 1] [workers >= 1]\n"
         "  modes: sequential | threads | mpi\n"
         "  workers is only valid for threads and mpi modes\n";
 }

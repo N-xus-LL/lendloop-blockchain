@@ -1,7 +1,9 @@
 #include <atomic>
 #include <exception>
+#include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 #include "Miner.hpp"
 
@@ -9,7 +11,7 @@ MiningResult SequentialMiner::tryMine(const Block& candidate) const {
     if (!candidate.hasValidDifficulty())
         throw std::invalid_argument("Difficulty must be between 0 and 64");
 
-    const auto& r = range();
+    const NonceRange& r = range();
     Block result = candidate;
 
     for (std::uint64_t nonce = r.start; ; ) {
@@ -26,7 +28,7 @@ MiningResult SequentialMiner::tryMine(const Block& candidate) const {
             return out;
         }
 
-        if (nonce > r.limit - r.stride) return {};  // next step would overflow
+        if (r.stride > r.limit - nonce) return {};  // next step would exceed the range
         nonce += r.stride;
     }
 }
@@ -35,21 +37,19 @@ MiningResult ThreadedMiner::tryMine(const Block& candidate) const {
     if (!candidate.hasValidDifficulty())
         throw std::invalid_argument("Difficulty must be between 0 and 64");
 
-    const auto& r = range();
+    const NonceRange& r = range();
 
     std::atomic<bool> stop{false};
     std::exception_ptr error;
     MiningResult result;        // written by the winning thread under `stop.exchange`
     std::mutex resultMutex;     // needed because MiningResult has std::string
 
-    auto search = [&](std::uint64_t nonce) {
+    auto search = [&](std::uint64_t nonce) -> void {
         try {
-            const std::uint64_t step = static_cast<std::uint64_t>(workerCount) * r.stride;
-
             while (!stop.load(std::memory_order_relaxed)) {
                 if (nonce > r.limit) return;
 
-                auto hash = candidate.calculateHashForNonce(nonce);
+                std::string hash = candidate.calculateHashForNonce(nonce);
                 if (candidate.meetsDifficulty(hash)) {
                     if (!stop.exchange(true, std::memory_order_acq_rel)) {
                         std::lock_guard lock(resultMutex);
@@ -62,7 +62,10 @@ MiningResult ThreadedMiner::tryMine(const Block& candidate) const {
                     return;
                 }
 
-                if (nonce > r.limit - step) return;
+                const std::uint64_t remaining = r.limit - nonce;
+                if (std::cmp_greater(workerCount_, remaining / r.stride)) return;
+
+                const std::uint64_t step = static_cast<std::uint64_t>(workerCount_) * r.stride;
                 nonce += step;
             }
         } catch (...) {
@@ -74,18 +77,24 @@ MiningResult ThreadedMiner::tryMine(const Block& candidate) const {
     };
 
     std::vector<std::thread> workers;
-    workers.reserve(workerCount);
 
     try {
-        for (std::size_t i = 0; i < workerCount && !stop.load(); ++i)
-            workers.emplace_back(search, r.start + static_cast<std::uint64_t>(i) * r.stride);
+        std::uint64_t nonce = r.start;
+        for (std::size_t i = 0; i < workerCount_ && !stop.load(); ++i) {
+            if (nonce > r.limit) break;
+
+            workers.emplace_back(search, nonce);
+
+            if (r.stride > r.limit - nonce) break;
+            nonce += r.stride;
+        }
     } catch (...) {
         stop = true;
-        for (auto& w : workers) w.join();
+        for (std::thread& w : workers) w.join();
         throw;
     }
 
-    for (auto& w : workers) w.join();
+    for (std::thread& w : workers) w.join();
 
     if (error) std::rethrow_exception(error);
     return result;  // found=false if nobody hit, caller's problem
