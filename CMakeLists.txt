@@ -1,7 +1,7 @@
-cmake_minimum_required(VERSION 3.20)
-project(PPR_projektna LANGUAGES CXX)
+cmake_minimum_required(VERSION 4.4.2)
+project(LoopChain LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -11,18 +11,39 @@ if(MINGW AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/.deps/mingw64" AND NOT OPENSSL_
 endif()
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 find_package(Threads REQUIRED)
+find_package(MPI REQUIRED COMPONENTS CXX)
 
-add_library(blockchain_core src/Block.cpp src/Blockchain.cpp src/Miner.cpp)
-target_include_directories(blockchain_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(blockchain_core PUBLIC OpenSSL::Crypto Threads::Threads)
+set(LOOPCHAIN_CORE_SOURCES
+    src/Block.cpp
+    src/BlockSerialization.cpp
+    src/Blockchain.cpp
+    src/Config.cpp
+    src/Miner.cpp
+    src/MinerFactory.cpp
+)
 
-add_executable(PPR_projektna src/main.cpp)
-target_link_libraries(PPR_projektna PRIVATE blockchain_core)
+add_executable(LoopChain-Core src/Main.cpp ${LOOPCHAIN_CORE_SOURCES})
+target_include_directories(LoopChain-Core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(LoopChain-Core PRIVATE OpenSSL::Crypto Threads::Threads MPI::MPI_CXX)
+set_target_properties(LoopChain-Core PROPERTIES OUTPUT_NAME "loopchain-core")
 
-option(BUILD_TESTING "Build automated tests" ON)
+option(BUILD_TESTING "Build Automated Tests" ON)
 if(BUILD_TESTING)
     enable_testing()
-    add_executable(blockchain_tests tests/tests.cpp)
-    target_link_libraries(blockchain_tests PRIVATE blockchain_core)
-    add_test(NAME blockchain_tests COMMAND blockchain_tests)
+    add_executable(LoopChain-Tests tests/Tests.cpp ${LOOPCHAIN_CORE_SOURCES})
+    target_include_directories(LoopChain-Tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(LoopChain-Tests PRIVATE OpenSSL::Crypto Threads::Threads MPI::MPI_CXX)
+    set_target_properties(LoopChain-Tests PROPERTIES OUTPUT_NAME "loopchain-tests")
+    add_test(NAME "LoopChain – Tests" COMMAND LoopChain-Tests)
+
+    add_executable(LoopChain-Tests-MPI tests/Tests_MPI.cpp ${LOOPCHAIN_CORE_SOURCES})
+    target_include_directories(LoopChain-Tests-MPI PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(LoopChain-Tests-MPI PRIVATE OpenSSL::Crypto Threads::Threads MPI::MPI_CXX)
+    set_target_properties(LoopChain-Tests-MPI PROPERTIES OUTPUT_NAME "loopchain-tests-mpi")
+    add_test(NAME "LoopChain – MPI Tests" COMMAND LoopChain-Tests-MPI)
+    set_tests_properties("LoopChain – MPI Tests" PROPERTIES
+        PROCESSORS 4
+        TIMEOUT 120
+        ENVIRONMENT "OMPI_ALLOW_RUN_AS_ROOT=1;OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1"
+    )
 endif()

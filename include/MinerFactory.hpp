@@ -1,0 +1,15 @@
+#pragma once
+#include <memory>
+#include "Config.hpp"
+#include "Miner.hpp"
+
+class MinerFactory {
+public:
+    [[nodiscard]] static std::unique_ptr<Miner> create(const SequentialMiningSettings& settings);
+    [[nodiscard]] static std::unique_ptr<Miner> create(const ThreadedMiningSettings& settings);
+    [[nodiscard]] static std::unique_ptr<Miner> create(
+        const MpiMiningSettings& settings,
+        MpiRank rank,
+        MpiWorldSize worldSize
+    );
+};
