@@ -8,6 +8,7 @@ build/
 cmake-build-*/
 cmake-build-*/*
 build-release/
+measurements-cache/
 
 # CMake generated
 CMakeCache.txt

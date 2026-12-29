@@ -97,9 +97,30 @@ Run `LoopChain-Tests` or `LoopChain-Tests-MPI` directly in CLion. The executable
 ctest --test-dir build-release --output-on-failure
 ```
 
-CTest runs the regular `LoopChain – Tests` suite and `LoopChain – MPI Tests`. The regular tests cover SHA-256 encoding, genesis, sequential and threaded mining, factory mode selection, adaptive-difficulty boundaries and consecutive windows, block rejection, and block serialization. The MPI tests cover candidate broadcast from rank 0, repeated mining rounds, identical winning blocks on all ranks, invalid constructor arguments, and collective nonce-range exhaustion with both 2 and 4 ranks. The MPI test executable can also be started directly without an `mpiexec` command.
+CTest runs the regular `LoopChain – Tests`, `LoopChain – Measurement Tests`, and `LoopChain – MPI Tests` suites. The regular tests cover SHA-256 encoding, genesis, sequential and threaded mining, factory mode selection, adaptive-difficulty boundaries and consecutive windows, block rejection, and block serialization. The measurement tests cover statistical calculations and RAPL counter wraparound. The MPI tests cover candidate broadcast from rank 0, repeated mining rounds, identical winning blocks on all ranks, invalid constructor arguments, and collective nonce-range exhaustion with both 2 and 4 ranks. The MPI test executable can also be started directly without an `mpiexec` command.
 
 Tests are enabled by default. Configure with `-DBUILD_TESTING=OFF` to skip building them. MPI tests require an MPI implementation that supports dynamic process spawning.
+
+<hr>
+
+## Performance and Energy Measurements
+
+The native C++ executable `loopchain-measure` compares sequential mining with threaded and/or MPI mining. Its defaults are 25 trials, fixed difficulty 6 with one block, and adaptive initial difficulty 5 with 11 blocks. These are workload defaults, not values calculated from a particular machine: difficulty 6 is intended to take seconds on typical hardware, and the adaptive run defaults one level lower to keep its 11-block workload tractable. One fixed-difficulty block isolates the proof-of-work cost without crossing the chain's retarget interval. Expected proof-of-work grows by about 16× per difficulty step, so adjust the values for your hardware. The 11-block adaptive scenario passes the 10-block retarget boundary, so its final block uses the difficulty selected from the preceding timestamp window (which may stay the same).
+
+Each scenario reports per-trial rows followed by mean/median runtime, speedup relative to sequential, mean energy, and the consumption ratio relative to sequential as a percentage delta. For sequential-versus-one-comparison runs, trial order uses the balanced `S-T-T-S` (ABBA) pattern to reduce systematic order effects; when threads and MPI are both selected, their order rotates across trials. This is counterbalancing, not a substitute for a separate warm-up run or control of thermal throttling.
+
+Build the Release target and run the default comparison with two MPI ranks:
+
+```sh
+cmake --build build-release --target LoopChain-Measure
+mpirun -np 2 ./build-release/loopchain-measure --workers 12
+```
+
+By default, the benchmark compares sequential, threaded, and MPI mining (`--mode both`). Launch it with `mpirun` or `mpiexec` to use multiple MPI ranks; running without a launcher gives MPI only one rank. Use `--mode threads` or `--mode mpi` to select a single comparison strategy. The MPI world size comes from the launcher. Fixed and adaptive difficulties are independently configurable; the adaptive run must include at least 11 blocks to cross one adjustment interval.
+
+Every fresh run writes a CSV cache under `measurements-cache/`, keyed by trials, MPI ranks, mode, workers, energy participants/source, and both scenarios' parameters. It stores the complete configuration and each run's strategy, order, runtime, energy (`[MISSING]` when unavailable), and actual block difficulties. Pass `--cached` to load a complete cache for the current configuration without mining; if it is absent, incomplete, or incompatible, the program says so and runs a new benchmark. `--csv PATH` selects a custom cache CSV path. The file is ordinary CSV and can also be used for graphing.
+
+Energy readings use `EnergyMonitor`: on macOS, `proc_pid_rusage` reports energy attributed to each benchmark process without `sudo`; MPI process readings are summed. On Linux, RAPL reports package energy from `/sys/class/powercap/intel-rapl:0/energy_uj`; this is system/package-wide rather than process-exclusive and may require read permission. Unsupported or inaccessible sensors are reported as unavailable; energy is never inferred from runtime. `--no-energy` skips sensor sampling.
 
 <hr>
 
@@ -117,6 +138,6 @@ The CLI in [src/Main.cpp](src/Main.cpp) and the [tests](tests/Tests.cpp) are bui
 ## Scope Notes
 
 - The MPI implementation currently uses a periodic collective status check while the local thread teams mine. The polling interval is 2 ms, so a process can continue a small amount of extra work after another rank finds a solution. The polling/communication strategy can be optimized later if benchmarking shows the collective overhead is significant.
-- Assignment performance/energy measurements and presentation materials are separate deliverables and are not generated by this project workflow.
+- The measurement utility collects benchmark data; final analysis and presentation materials remain separate deliverables.
 
 <hr>

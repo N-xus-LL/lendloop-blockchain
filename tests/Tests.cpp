@@ -1,8 +1,5 @@
 #include <cstddef>
-#include <array>
 #include <algorithm>
-#include <atomic>
-#include <chrono>
 #include <functional>
 #include <initializer_list>
 #include <iostream>
@@ -12,7 +9,6 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <variant>
 #include <vector>
 #include "BlockSerialization.hpp"
@@ -420,17 +416,7 @@ std::size_t longestTestName(const std::vector<Test>& tests) {
 
 void runTest(Test& test, const std::size_t defaultLength, const std::size_t longestName) {
     const std::size_t outputLength = test.output_length.value_or(defaultLength);
-    std::atomic running{true};
-    std::thread spinner([&test, &running, outputLength, longestName] {
-        constexpr std::array frames{"   ", ".  ", ".. ", "...", " ..", "  .", "   "};
-        std::size_t frame = 0;
-        while (running.load(std::memory_order_relaxed)) {
-            std::cout << '\r' << test_reporting::formatTestLine(
-                test.name, frames[frame], outputLength, longestName) << std::flush;
-            frame = (frame + 1) % frames.size();
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        }
-    });
+    test_reporting::Spinner spinner(std::cout, test.name, outputLength, longestName);
 
     try {
         test.test_function();
@@ -443,8 +429,7 @@ void runTest(Test& test, const std::size_t defaultLength, const std::size_t long
         test.failure_message = "Unknown exception";
     }
 
-    running.store(false, std::memory_order_relaxed);
-    spinner.join();
+    spinner.stop();
 
     std::ostringstream result;
     result << test.result;
