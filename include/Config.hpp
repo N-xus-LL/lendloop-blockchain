@@ -18,6 +18,7 @@ struct ThreadedMiningSettings {
 
 struct MpiMiningSettings {
     static constexpr std::string_view name = "mpi";
+    static constexpr std::size_t automaticWorkers = 0;
     std::size_t workers = 1;
     [[nodiscard]] constexpr std::size_t workerCount() const noexcept { return workers; }
 };
@@ -33,4 +34,9 @@ struct Config {
 [[nodiscard]] Config parseConfig(std::size_t argc, char* argv[]);
 [[nodiscard]] std::string_view miningStrategyName(const MiningStrategy& strategy) noexcept;
 [[nodiscard]] std::size_t miningWorkerCount(const MiningStrategy& strategy) noexcept;
+[[nodiscard]] std::size_t workersForLocalRank(
+    std::size_t logicalCpusOnNode,
+    std::size_t ranksOnNode,
+    std::size_t localRank
+) noexcept;
 [[nodiscard]] const char* usageString() noexcept;

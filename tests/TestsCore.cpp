@@ -1,8 +1,5 @@
 #include <cstddef>
-#include <array>
 #include <algorithm>
-#include <atomic>
-#include <chrono>
 #include <functional>
 #include <initializer_list>
 #include <iostream>
@@ -12,7 +9,6 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <variant>
 #include <vector>
 #include "BlockSerialization.hpp"
@@ -222,7 +218,7 @@ void testMinerFactory() {
         check(false, "Accepted zero workers");
     } catch (const std::invalid_argument&) {}
 
-    auto mpi = MinerFactory::create(MpiMiningSettings{1}, 0, 1);
+    auto mpi = MinerFactory::create(MpiMiningSettings{1}, MPI_COMM_WORLD, MPI_COMM_WORLD, 0, 1);
     check(dynamic_cast<MPIMiner*>(mpi.get()) != nullptr,
           "Factory did not create the MPI strategy");
 
@@ -233,6 +229,21 @@ void testMinerFactory() {
     auto thr = MinerFactory::create(ThreadedMiningSettings{2});
     check(dynamic_cast<ThreadedMiner*>(thr.get()) != nullptr,
           "Threads factory returned wrong type");
+}
+
+void testReadyGatedWorkerPool() {
+    ThreadedMiner miner(12);
+    const Block candidate(1, 0, "ready-gated test", "previous-hash", 0);
+    std::unique_ptr<PreparedMining> session = miner.prepareMining(candidate);
+    try {
+        (void)session->joinWorkers();
+        check(false, "A ready-gated pool joined before release");
+    } catch (const std::logic_error&) {}
+
+    session->start();
+    const MiningResult result = session->joinWorkers();
+    check(result.found && result.block.meetsDifficulty(result.block.calculateHash()),
+          "Released worker pool failed to return a valid local proof");
 }
 
 void testConfig() {
@@ -279,7 +290,29 @@ void testConfig() {
         Args args({"prog", "mpi", "4", "2"});
         const Config cfg = parseConfig(args.argc(), args.argv.data());
         check(std::holds_alternative<MpiMiningSettings>(cfg.miningStrategy), "Wrong strategy parsed");
-        check(miningWorkerCount(cfg.miningStrategy) >= 1, "MPI default worker count not set");
+        check(miningWorkerCount(cfg.miningStrategy) == MpiMiningSettings::automaticWorkers,
+              "MPI worker count should remain automatic until MPI initialization");
+    }
+
+    // MPI explicit worker count remains a per-rank override
+    {
+        Args args({"prog", "mpi", "4", "2", "3"});
+        const Config cfg = parseConfig(args.argc(), args.argv.data());
+        check(miningWorkerCount(cfg.miningStrategy) == 3, "MPI worker override was not honored");
+    }
+
+    // Automatic worker allocation evenly divides local CPUs and assigns remainders deterministically
+    {
+        check(workersForLocalRank(8, 2, 0) == 4 && workersForLocalRank(8, 2, 1) == 4,
+              "Even node worker allocation was incorrect");
+        check(workersForLocalRank(10, 3, 0) == 4 &&
+              workersForLocalRank(10, 3, 1) == 3 &&
+              workersForLocalRank(10, 3, 2) == 3,
+              "Remainder node worker allocation was incorrect");
+        check(workersForLocalRank(0, 3, 1) == 1,
+              "Zero logical CPU count did not fall back to one worker");
+        check(workersForLocalRank(8, 0, 0) == 1 && workersForLocalRank(8, 2, 2) == 1,
+              "Invalid local rank input did not fall back safely");
     }
 
     // Unknown mode → rejected
@@ -420,17 +453,7 @@ std::size_t longestTestName(const std::vector<Test>& tests) {
 
 void runTest(Test& test, const std::size_t defaultLength, const std::size_t longestName) {
     const std::size_t outputLength = test.output_length.value_or(defaultLength);
-    std::atomic running{true};
-    std::thread spinner([&test, &running, outputLength, longestName] {
-        constexpr std::array frames{"   ", ".  ", ".. ", "...", " ..", "  .", "   "};
-        std::size_t frame = 0;
-        while (running.load(std::memory_order_relaxed)) {
-            std::cout << '\r' << test_reporting::formatTestLine(
-                test.name, frames[frame], outputLength, longestName) << std::flush;
-            frame = (frame + 1) % frames.size();
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        }
-    });
+    test_reporting::Spinner spinner(std::cout, test.name, outputLength, longestName);
 
     try {
         test.test_function();
@@ -443,8 +466,7 @@ void runTest(Test& test, const std::size_t defaultLength, const std::size_t long
         test.failure_message = "Unknown exception";
     }
 
-    running.store(false, std::memory_order_relaxed);
-    spinner.join();
+    spinner.stop();
 
     std::ostringstream result;
     result << test.result;
@@ -459,6 +481,7 @@ int main() {
     std::vector<Test> tests{
         {"Configuration", testConfig},
         {"Miner Factory", testMinerFactory},
+        {"Ready-Gated Worker Pool", testReadyGatedWorkerPool},
         {"Nonce Range Arithmetic", testNonceRangeArithmetic},
         {"Adaptive Difficulty", testAdaptiveDifficulty},
         {"Block Rejection", testRejection},
@@ -468,7 +491,7 @@ int main() {
 
     std::cout
         << separators::separator_major << '\n'
-        << "LOOPCHAIN – TESTS" << '\n'
+        << "LOOPCHAIN – TESTS: CORE" << '\n'
         << separators::separator_minor << '\n';
     const std::size_t longestName = longestTestName(tests);
     const std::size_t outputLength = test_reporting::defaultOutputLength(longestName);
