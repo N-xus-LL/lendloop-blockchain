@@ -59,14 +59,14 @@ add_loopchain_benchmark_launcher(LoopChain-Benchmark-Pilot "loopchain-benchmark-
 option(BUILD_TESTING "Build Automated Tests" ON)
 if(BUILD_TESTING)
     enable_testing()
-    add_executable(LoopChain-Tests tests/Tests.cpp ${LOOPCHAIN_CORE_SOURCES})
-    target_include_directories(LoopChain-Tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-    target_link_libraries(LoopChain-Tests PRIVATE OpenSSL::Crypto Threads::Threads MPI::MPI_CXX)
-    set_target_properties(LoopChain-Tests PROPERTIES OUTPUT_NAME "loopchain-tests")
-    add_test(NAME "LoopChain – Tests" COMMAND LoopChain-Tests)
+    add_executable(LoopChain-Tests-Core tests/TestsCore.cpp ${LOOPCHAIN_CORE_SOURCES})
+    target_include_directories(LoopChain-Tests-Core PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(LoopChain-Tests-Core PRIVATE OpenSSL::Crypto Threads::Threads MPI::MPI_CXX)
+    set_target_properties(LoopChain-Tests-Core PROPERTIES OUTPUT_NAME "loopchain-tests")
+    add_test(NAME "LoopChain – Tests: Core" COMMAND LoopChain-Tests-Core)
 
     add_executable(LoopChain-Tests-Measurement
-        tests/MeasurementTests.cpp
+            tests/TestsMeasurement.cpp
         src/MeasurementSchedule.cpp
         src/MeasurementCache.cpp
         src/MeasurementStats.cpp
@@ -76,7 +76,7 @@ if(BUILD_TESTING)
     set_target_properties(LoopChain-Tests-Measurement PROPERTIES OUTPUT_NAME "loopchain-tests-measurement")
     add_test(NAME "LoopChain – Tests: Measurement" COMMAND LoopChain-Tests-Measurement)
 
-    add_executable(LoopChain-Tests-MPI tests/Tests_MPI.cpp ${LOOPCHAIN_CORE_SOURCES})
+    add_executable(LoopChain-Tests-MPI tests/TestsMPI.cpp ${LOOPCHAIN_CORE_SOURCES})
     target_include_directories(LoopChain-Tests-MPI PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
     target_link_libraries(LoopChain-Tests-MPI PRIVATE OpenSSL::Crypto Threads::Threads MPI::MPI_CXX)
     set_target_properties(LoopChain-Tests-MPI PROPERTIES OUTPUT_NAME "loopchain-tests-mpi")

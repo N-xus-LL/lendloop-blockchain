@@ -290,7 +290,29 @@ void testConfig() {
         Args args({"prog", "mpi", "4", "2"});
         const Config cfg = parseConfig(args.argc(), args.argv.data());
         check(std::holds_alternative<MpiMiningSettings>(cfg.miningStrategy), "Wrong strategy parsed");
-        check(miningWorkerCount(cfg.miningStrategy) >= 1, "MPI default worker count not set");
+        check(miningWorkerCount(cfg.miningStrategy) == MpiMiningSettings::automaticWorkers,
+              "MPI worker count should remain automatic until MPI initialization");
+    }
+
+    // MPI explicit worker count remains a per-rank override
+    {
+        Args args({"prog", "mpi", "4", "2", "3"});
+        const Config cfg = parseConfig(args.argc(), args.argv.data());
+        check(miningWorkerCount(cfg.miningStrategy) == 3, "MPI worker override was not honored");
+    }
+
+    // Automatic worker allocation evenly divides local CPUs and assigns remainders deterministically
+    {
+        check(workersForLocalRank(8, 2, 0) == 4 && workersForLocalRank(8, 2, 1) == 4,
+              "Even node worker allocation was incorrect");
+        check(workersForLocalRank(10, 3, 0) == 4 &&
+              workersForLocalRank(10, 3, 1) == 3 &&
+              workersForLocalRank(10, 3, 2) == 3,
+              "Remainder node worker allocation was incorrect");
+        check(workersForLocalRank(0, 3, 1) == 1,
+              "Zero logical CPU count did not fall back to one worker");
+        check(workersForLocalRank(8, 0, 0) == 1 && workersForLocalRank(8, 2, 2) == 1,
+              "Invalid local rank input did not fall back safely");
     }
 
     // Unknown mode → rejected
@@ -469,7 +491,7 @@ int main() {
 
     std::cout
         << separators::separator_major << '\n'
-        << "LOOPCHAIN – TESTS" << '\n'
+        << "LOOPCHAIN – TESTS: CORE" << '\n'
         << separators::separator_minor << '\n';
     const std::size_t longestName = longestTestName(tests);
     const std::size_t outputLength = test_reporting::defaultOutputLength(longestName);

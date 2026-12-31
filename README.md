@@ -14,7 +14,7 @@ Each run starts with the same genesis block and keeps the chain in memory until 
 - `CMake` 4.4.2+
 - `C++26` compiler with thread support
 - `OpenSSL` development files for `libcrypto`
-- An MPI implementation (Open MPI or MPICH)
+- An MPI-3-capable implementation (such as Open MPI or MPICH)
 
 Run the following commands from the project root:
 
@@ -75,7 +75,11 @@ With no arguments, the program mines two blocks sequentially at difficulty 3.
 | --- | --- | --- |
 | `difficulty` | Initial required leading hexadecimal zeroes in the hash, from 0 to 64 | 3 |
 | `blocks` | Number of new blocks after genesis, at least 1 | 2 |
-| `workers` | Positive thread count per process for `threads` or `mpi` mode | Hardware concurrency, or 1 if unknown |
+| `workers` | Positive thread count per process for `threads` or `mpi` mode | Threads: hardware concurrency (or 1 if unknown); MPI: node logical CPUs divided among local MPI ranks |
+
+When `workers` is omitted in MPI mode, each process uses `MPI_Comm_split_type` to determine how many MPI ranks share its node, then divides the node's reported logical CPU count among those ranks (assigning any remainder to the first local ranks and using at least one worker per rank). Pass the final `workers` argument to override this automatic per-rank count; for example, `mpirun -np 2 ./build-release/loopchain-core mpi 3 2 4` requests four workers in each MPI process. The automatic count uses `std::thread::hardware_concurrency()`, so scheduler CPU limits or MPI binding may require an explicit worker count.
+
+The regular `mpi` CLI uses `MPI_COMM_WORLD` and partitions nonce search across its ranks, so an MPI runtime can launch it across multiple hosts when each host has a compatible executable and MPI environment. This multi-host capability has not been exercised by the project's local runs. In the regular CLI, each rank searches until it finds its own proof (or exhausts its nonce range) before the ranks coordinate proof selection; a proof on one rank does not immediately stop the others. The benchmark uses a separate shared-memory stop signal and is restricted to ranks on one host.
 
 Start with difficulty 3 or 4. Each additional zero multiplies the expected number of attempts by 16, so high values can make a run impractical. The difficulty adjusts after each 10 mined blocks using a 10-second target interval. It rises by 1 when the measured window is strictly less than half the expected time, falls by 1 when it is strictly more than twice the expected time, and otherwise stays the same. Difficulty is kept between 0 and 64.
 
@@ -148,16 +152,22 @@ Results use median and linearly interpolated IQR, not means. Comparisons are pai
 
 MPI workers do not call MPI. All ranks map one run-scoped named shared-memory state containing a lock-free atomic stop flag and winning rank; the first proof-finding worker publishes its rank and stops every active rank's local worker pool. Each rank joins its local threads, then the MPI coordinator synchronizes and broadcasts that first proof. This uses `MPI_THREAD_FUNNELED` and requires all six benchmark ranks to be on the same shared-memory host; it avoids waiting for every rank to finish an independent search. For MPI energy, each active rank samples its process-scoped energy delta over the mining window. The benchmark first uses `MPI_Allreduce(MIN)` to require every active reading, then sums readings with `MPI_Allreduce(SUM)` on the active subgroup communicator; idle ranks are excluded. The total includes each active process's coordinator and workers, making it comparable to Sequential/Threads full-process energy. macOS uses the process-scoped `proc_pid_rusage_ri_energy_nj` backend without `sudo`. Linux RAPL exposes package/system energy rather than per-process energy, so MPI energy is `[MISSING]` there instead of treating package energy as process energy. Unavailable deltas are always `[MISSING]`; energy is never inferred from runtime. `--no-energy` disables sampling.
 
-The cache is keyed by SHA-256 of a canonical sorted parameter manifest; final files are `<hash12>.csv` and in-progress files are `<hash12>.staging.csv` under the project-root `measurements-cache/` directory, regardless of the executable's working directory. The manifest includes workload, worker policy, MPI rank set, schedule, timing/completion semantics, energy source and scope, and per-strategy energy participants (`sequential=1`, `threads=1`, `mpi-k=k`; all zero with `--no-energy`). These scope and participant changes produce a new cache identity, so prior MPI energy records are not reused. By default, a compatible staging file is preferred and missing `(scenario, trial, strategy, mpi_ranks)` rows are resumed; if no staging file exists, a compatible complete final cache is reused. Rows are flushed as they complete, so an interrupted campaign leaves resumable staging data. Pass `--recompute` to discard only the matching staging file and start over; the prior final cache remains untouched until a complete staging file validates and is atomically renamed. A mismatched or damaged manifest is rejected with an error and requires `--recompute`.
+The cache is keyed by SHA-256 of a canonical sorted parameter manifest; final files are `<hash12>.csv` and in-progress files are `<hash12>.staging.csv` under the project-root `measurements-cache/` directory, regardless of the executable's working directory. The CSV stores raw `runtime_us` and `energy_j` measurements alongside trial and strategy metadata. The manifest includes workload, worker policy, MPI rank set, schedule, timing/completion semantics, energy source and scope, and per-strategy energy participants (`sequential=1`, `threads=1`, `mpi-k=k`; all zero with `--no-energy`). These scope and participant changes produce a new cache identity, so prior MPI energy records are not reused. By default, a compatible staging file is preferred and missing `(scenario, trial, strategy, mpi_ranks)` rows are resumed; if no staging file exists, a compatible complete final cache is reused. Rows are flushed as they complete, so an interrupted campaign leaves resumable staging data. Pass `--recompute` to discard only the matching staging file and start over; the prior final cache remains untouched until a complete staging file validates and is atomically renamed. A mismatched or damaged manifest is rejected with an error and requires `--recompute`.
+
+Generate plots from completed cache files with the included Python script (requires `matplotlib`); it scans `measurements-cache/` by default and writes plots to `results/graphs/`:
+
+```sh
+python3 results/plot_measurements.py
+```
 
 <hr>
 
 ## How It Works
 
-The CLI in [src/Main.cpp](src/Main.cpp) and the [tests](tests/Tests.cpp) are built from the same core implementation sources. Public headers use the `.hpp` extension and are in [include/](include/).
+The CLI in [src/Main.cpp](src/Main.cpp) and the [tests](tests/TestsCore.cpp) are built from the same core implementation sources. Public headers use the `.hpp` extension and are in [include/](include/).
 
 - [Block](src/Block.cpp) calculates a 64-character lowercase hexadecimal digest. The input is `index + data + timestamp + previousHash + difficulty + nonce`, concatenated without separators. Numbers use decimal text and timestamps use Unix seconds.
-- [Miner](src/Miner.cpp) provides prepared, ready-gated worker sessions for sequential, threaded, and MPI mining. Thread pools stop promptly on a local proof. Benchmark MPI groups share a named atomic stop state, so the first proof found stops workers on all ranks; they then synchronize and select/broadcast that proof. Only the main/coordinator thread calls MPI under `MPI_THREAD_FUNNELED`.
+- [Miner](src/Miner.cpp) provides prepared, ready-gated worker sessions for sequential, threaded, and MPI mining. Thread pools stop promptly on a local proof. In regular CLI MPI mode, ranks coordinate after their local searches complete; the benchmark instead shares a named atomic stop state, so the first proof found stops workers on all active ranks before they synchronize and select/broadcast that proof. Only the main/coordinator thread calls MPI under `MPI_THREAD_FUNNELED`.
 - [MinerFactory](src/MinerFactory.cpp) maps the `sequential`, `threads` and `mpi` CLI modes to the corresponding miner. The CLI creates one miner through the factory and uses the same operation for each candidate.
 - [Blockchain](src/Blockchain.cpp) starts with a genesis block whose previous hash is `"0"`. Its index, timestamp, difficulty and nonce are all zero. The public API creates candidates, appends validated blocks, exposes the read-only block list, and validates the chain. Difficulty is chosen from the configured adjustment interval and block timestamps.
 

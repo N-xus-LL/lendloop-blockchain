@@ -244,11 +244,11 @@ std::string measurementCacheIdentity(const MeasurementCacheConfig& config) {
 }
 
 std::string measurementCacheFilename(const MeasurementCacheConfig& config) {
-    return "measurements-cache/" + measurementCacheIdentity(config).substr(0, 12) + ".csv";
+    return measurementCacheIdentity(config).substr(0, 12) + ".csv";
 }
 
 std::string measurementCacheStagingFilename(const MeasurementCacheConfig& config) {
-    return "measurements-cache/" + measurementCacheIdentity(config).substr(0, 12) + ".staging.csv";
+    return measurementCacheIdentity(config).substr(0, 12) + ".staging.csv";
 }
 
 void writeMeasurementCacheHeader(std::ostream& output, const MeasurementCacheConfig& config) {

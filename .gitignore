@@ -8,6 +8,7 @@ build/
 cmake-build-*/
 cmake-build-*/*
 build-release/
+results/graphs/
 
 # CMake generated
 CMakeCache.txt

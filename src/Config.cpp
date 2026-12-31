@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <charconv>
 #include <limits>
 #include <stdexcept>
@@ -38,6 +39,19 @@ std::size_t miningWorkerCount(const MiningStrategy& strategy) noexcept {
     return std::visit([](const auto& settings) { return settings.workerCount(); }, strategy);
 }
 
+std::size_t workersForLocalRank(
+    const std::size_t logicalCpusOnNode,
+    const std::size_t ranksOnNode,
+    const std::size_t localRank
+) noexcept {
+    if (ranksOnNode == 0 || localRank >= ranksOnNode) return 1;
+
+    const std::size_t cpus = std::max<std::size_t>(1, logicalCpusOnNode);
+    const std::size_t baseWorkers = cpus / ranksOnNode;
+    const std::size_t extraWorkers = localRank < cpus % ranksOnNode ? 1 : 0;
+    return std::max<std::size_t>(1, baseWorkers + extraWorkers);
+}
+
 const char* usageString() noexcept {
     return
         "Usage: loopchain-core <mode> [difficulty 0..64] [blocks >= 1] [workers >= 1]\n"
@@ -64,16 +78,17 @@ Config parseConfig(const std::size_t argc, char* argv[]) {
         if (workerCountExplicit)
             throw std::invalid_argument("Sequential mode takes no worker count");
         cfg.miningStrategy = SequentialMiningSettings{};
-    } else {
+    } else if (strategyName == "threads") {
         const std::size_t hardwareConcurrency =
             static_cast<std::size_t>(std::thread::hardware_concurrency());
         const std::size_t defaultWorkerCount =
             hardwareConcurrency != 0 ? hardwareConcurrency : std::size_t{1};
         const std::size_t selectedWorkerCount = workerCountExplicit ? workerCount : defaultWorkerCount;
-        if (strategyName == "threads")
-            cfg.miningStrategy = ThreadedMiningSettings{selectedWorkerCount};
-        else
-            cfg.miningStrategy = MpiMiningSettings{selectedWorkerCount};
+        cfg.miningStrategy = ThreadedMiningSettings{selectedWorkerCount};
+    } else {
+        const std::size_t selectedWorkerCount = workerCountExplicit
+            ? workerCount : MpiMiningSettings::automaticWorkers;
+        cfg.miningStrategy = MpiMiningSettings{selectedWorkerCount};
     }
 
     return cfg;

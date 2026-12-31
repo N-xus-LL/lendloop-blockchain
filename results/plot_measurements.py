@@ -48,7 +48,7 @@ STRATEGY_LABELS = {
 }
 SCENARIO_LABELS = {"fixed": "Fixed", "adaptive": "Adaptive"}
 SCENARIO_HUES = {"fixed": 0.56, "adaptive": 0.0}
-MODE_HUE_STEP = 24.0 / 360.0
+MODE_HUE_STEP = 30.0 / 360.0
 
 
 @dataclass(frozen=True)
@@ -368,7 +368,7 @@ def save_multi_trial_plot(
     axis.grid(which="minor", alpha=0.12)
     scenario_title = " & ".join(SCENARIO_LABELS[scenario] for scenario in scenarios)
     metric_title = "Runtime" if metric == "runtime" else "Energy"
-    axis.set_title(f"{scenario_title} – {metric_title} (Trials)")
+    axis.set_title(f"{scenario_title} – {metric_title} (vs {strategy_label(baseline)})")
     axis.legend(ncol=2 if len(series) > 4 else 1, fontsize="small")
     figure.tight_layout()
 

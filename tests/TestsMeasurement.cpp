@@ -1,8 +1,10 @@
-#include <cmath>
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <optional>
 #include <sstream>
@@ -13,6 +15,8 @@
 #include "MeasurementCache.hpp"
 #include "MeasurementSchedule.hpp"
 #include "MeasurementStats.hpp"
+#include "Separators.hpp"
+#include "TestReporting.hpp"
 
 namespace {
 
@@ -158,7 +162,9 @@ void testMeasurementCacheRoundTrip() {
     if (identity.size() != 64
         || identity != "a869cb15054a35b61a78e5fa09a0d5a9975654f4d1015778cbcdc95972685ad8"
         || !measurementCacheFilename(config).ends_with(identity.substr(0, 12) + ".csv")
-        || !measurementCacheStagingFilename(config).ends_with(identity.substr(0, 12) + ".staging.csv"))
+        || !measurementCacheStagingFilename(config).ends_with(identity.substr(0, 12) + ".staging.csv")
+        || !std::filesystem::path(measurementCacheFilename(config)).parent_path().empty()
+        || !std::filesystem::path(measurementCacheStagingFilename(config)).parent_path().empty())
         throw std::runtime_error("Cache and staging filenames must use the parameter SHA-256 identity: "
                                  + identity);
 
@@ -286,24 +292,64 @@ void testMeasurementCacheAtomicOperations() {
     std::filesystem::remove_all(directory);
 }
 
+struct MeasurementTest {
+    std::string name;
+    std::function<void()> function;
+    bool passed = false;
+    std::string failureMessage;
+};
+
+void runMeasurementTest(MeasurementTest& test,
+                        const std::size_t outputLength,
+                        const std::size_t longestName) {
+    try {
+        test.function();
+        test.passed = true;
+    } catch (const std::exception& error) {
+        test.failureMessage = error.what();
+    } catch (...) {
+        test.failureMessage = "Unknown exception";
+    }
+
+    std::cout << test_reporting::formatTestLine(
+        test.name, test.passed ? "SUCCESS" : "FAILURE", outputLength, longestName) << '\n';
+    if (!test.passed) std::cout << "  " << test.failureMessage << '\n';
+}
+
 } // namespace
 
 int main() {
-    testMeasurementScheduleAndWorkers();
-    std::cout << "[PASS] Measurement schedule and total worker allocation\n";
-    testTimingStatistics();
-    std::cout << "[PASS] Timing statistics\n";
-    testComparisons();
-    std::cout << "[PASS] Speedup and energy comparisons\n";
-    testPairedTrialRatios();
-    std::cout << "[PASS] Trial-ID paired ratios\n";
-    testRaplCounterWraparound();
-    std::cout << "[PASS] RAPL counter wraparound\n";
-    testEnergyMonitorWindows();
-    std::cout << "[PASS] Energy monitor windows\n";
-    testMeasurementCacheRoundTrip();
-    std::cout << "[PASS] Measurement cache manifest, identity, and partial classification\n";
-    testMeasurementCacheAtomicOperations();
-    std::cout << "[PASS] Measurement cache stage reset and atomic replacement\n";
-    std::cout << "All measurement tests passed.\n";
+    std::vector<MeasurementTest> tests{
+        {"Measurement Schedule and Worker Allocation", testMeasurementScheduleAndWorkers},
+        {"Timing Statistics", testTimingStatistics},
+        {"Speedup and Energy Comparisons", testComparisons},
+        {"Trial-ID Paired Ratios", testPairedTrialRatios},
+        {"RAPL Counter Wraparound", testRaplCounterWraparound},
+        {"Energy Monitor Windows", testEnergyMonitorWindows},
+        {"Measurement Cache Manifest and Partial Classification", testMeasurementCacheRoundTrip},
+        {"Measurement Cache Stage Reset and Atomic Replacement", testMeasurementCacheAtomicOperations},
+    };
+
+    std::size_t longestName = 0;
+    for (const MeasurementTest& test : tests)
+        longestName = std::max(longestName, test.name.size());
+
+    std::cout
+        << separators::separator_major << '\n'
+        << "LOOPCHAIN – TESTS: MEASUREMENT" << '\n'
+        << separators::separator_minor << '\n';
+
+    const std::size_t outputLength = test_reporting::defaultOutputLength(longestName);
+    for (MeasurementTest& test : tests)
+        runMeasurementTest(test, outputLength, longestName);
+
+    std::size_t passedTests = 0;
+    for (const MeasurementTest& test : tests)
+        if (test.passed) ++passedTests;
+
+    std::cout
+        << separators::separator_minor << '\n'
+        << "• Tests Passed: " << passedTests << '/' << tests.size() << '\n'
+        << separators::separator_major << std::flush;
+    return passedTests == tests.size() ? 0 : 1;
 }

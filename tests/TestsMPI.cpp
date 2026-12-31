@@ -362,7 +362,7 @@ void printMpiTestReport(
 
     std::cout
         << separators::separator_major << '\n'
-        << "LOOPCHAIN – MPI TESTS (" << worldSize << " PROCESSES)" << '\n'
+        << "LOOPCHAIN – TESTS: MPI (" << worldSize << " PROCESSES)" << '\n'
         << separators::separator_minor << '\n';
 
     std::size_t passedTests = 0;
