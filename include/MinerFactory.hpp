@@ -9,7 +9,10 @@ public:
     [[nodiscard]] static std::unique_ptr<Miner> create(const ThreadedMiningSettings& settings);
     [[nodiscard]] static std::unique_ptr<Miner> create(
         const MpiMiningSettings& settings,
+        MPI_Comm communicator,
+        MPI_Comm completionCommunicator,
         MpiRank rank,
-        MpiWorldSize worldSize
+        MpiWorldSize groupSize,
+        SharedStopSignal* sharedStopSignal = nullptr
     );
 };

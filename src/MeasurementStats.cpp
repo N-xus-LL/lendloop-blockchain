@@ -1,27 +1,97 @@
 #include "MeasurementStats.hpp"
 
 #include <algorithm>
-#include <numeric>
+#include <cmath>
+#include <map>
 #include <stdexcept>
+
+namespace {
+
+double quantile(const std::vector<double>& ordered, const double probability) {
+    if (ordered.empty()) throw std::invalid_argument("Cannot calculate quantiles for an empty sample set");
+    const double position = probability * static_cast<double>(ordered.size() - 1);
+    const std::size_t lower = static_cast<std::size_t>(std::floor(position));
+    const std::size_t upper = static_cast<std::size_t>(std::ceil(position));
+    const double fraction = position - static_cast<double>(lower);
+    return ordered[lower] + (ordered[upper] - ordered[lower]) * fraction;
+}
+
+std::map<std::size_t, const TrialMeasurement*> indexByTrial(const std::vector<TrialMeasurement>& measurements) {
+    std::map<std::size_t, const TrialMeasurement*> indexed;
+    for (const TrialMeasurement& measurement : measurements) {
+        if (measurement.runtimeMicroseconds == 0)
+            throw std::invalid_argument("Trial runtime must be positive");
+        if (!indexed.emplace(measurement.trialId, &measurement).second)
+            throw std::invalid_argument("Trial IDs must be unique within a configuration");
+    }
+    return indexed;
+}
+
+} // namespace
 
 TimingStatistics calculateTimingStatistics(const std::vector<std::uint64_t>& samples) {
     if (samples.empty())
         throw std::invalid_argument("Cannot calculate statistics for an empty sample set");
 
-    const double mean = std::accumulate(samples.begin(), samples.end(), 0.0) / samples.size();
-    std::vector<std::uint64_t> ordered = samples;
+    std::vector<double> ordered(samples.begin(), samples.end());
     std::sort(ordered.begin(), ordered.end());
-    const std::size_t middle = ordered.size() / 2;
-    const double median = ordered.size() % 2 == 0
-        ? (static_cast<double>(ordered[middle - 1]) + ordered[middle]) / 2.0
-        : static_cast<double>(ordered[middle]);
-    return {mean, median};
+    return {quantile(ordered, 0.5), quantile(ordered, 0.25), quantile(ordered, 0.75)};
 }
 
-double calculateSpeedup(const double sequentialMeanMicroseconds, const double comparisonMeanMicroseconds) {
-    if (sequentialMeanMicroseconds <= 0 || comparisonMeanMicroseconds <= 0)
+DistributionStatistics calculateDistributionStatistics(std::vector<double> samples) {
+    if (samples.empty())
+        throw std::invalid_argument("Cannot calculate statistics for an empty sample set");
+    std::sort(samples.begin(), samples.end());
+    return {quantile(samples, 0.5), quantile(samples, 0.25), quantile(samples, 0.75)};
+}
+
+std::optional<DistributionStatistics> calculateAvailableStatistics(const std::vector<double>& samples) {
+    if (samples.empty()) return std::nullopt;
+    return calculateDistributionStatistics(samples);
+}
+
+PairedComparisonStatistics calculatePairedComparison(const std::vector<TrialMeasurement>& baseline,
+                                                      const std::vector<TrialMeasurement>& comparison) {
+    const auto baselineByTrial = indexByTrial(baseline);
+    const auto comparisonByTrial = indexByTrial(comparison);
+    (void)comparisonByTrial;
+
+    PairedComparisonStatistics result{};
+    std::vector<double> speedups;
+    std::vector<double> energyChanges;
+    for (const TrialMeasurement& comparisonTrial : comparison) {
+        const auto baselineTrial = baselineByTrial.find(comparisonTrial.trialId);
+        if (baselineTrial == baselineByTrial.end()) continue;
+
+        const double speedup = calculateSpeedup(
+            static_cast<double>(baselineTrial->second->runtimeMicroseconds),
+            static_cast<double>(comparisonTrial.runtimeMicroseconds));
+        std::optional<double> energyChange;
+        if (baselineTrial->second->energyJoules && comparisonTrial.energyJoules
+            && *baselineTrial->second->energyJoules > 0.0) {
+            energyChange = calculateEnergyChangePercent(
+                *baselineTrial->second->energyJoules, *comparisonTrial.energyJoules);
+            energyChanges.push_back(*energyChange);
+            if (*energyChange < 0.0) ++result.lowerEnergyCount;
+        }
+        result.trials.push_back({comparisonTrial.trialId, speedup, energyChange});
+        speedups.push_back(speedup);
+        if (speedup > 1.0) ++result.fasterCount;
+    }
+
+    result.runtimePairCount = speedups.size();
+    result.energyPairCount = energyChanges.size();
+    if (speedups.empty())
+        throw std::invalid_argument("No matched runtime trials are available for comparison");
+    result.speedup = calculateDistributionStatistics(std::move(speedups));
+    result.energyChange = calculateAvailableStatistics(energyChanges);
+    return result;
+}
+
+double calculateSpeedup(const double baselineRuntimeMicroseconds, const double comparisonRuntimeMicroseconds) {
+    if (baselineRuntimeMicroseconds <= 0 || comparisonRuntimeMicroseconds <= 0)
         throw std::invalid_argument("Mining times must be positive");
-    return sequentialMeanMicroseconds / comparisonMeanMicroseconds;
+    return baselineRuntimeMicroseconds / comparisonRuntimeMicroseconds;
 }
 
 double calculateEnergyChangePercent(const double sequentialJoules, const double comparisonJoules) {

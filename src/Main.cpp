@@ -28,7 +28,7 @@ struct MinerCreator {
     }
 
     [[nodiscard]] std::unique_ptr<Miner> operator()(const MpiMiningSettings& settings) const {
-        return MinerFactory::create(settings, rank, worldSize);
+        return MinerFactory::create(settings, MPI_COMM_WORLD, MPI_COMM_WORLD, rank, worldSize);
     }
 };
 

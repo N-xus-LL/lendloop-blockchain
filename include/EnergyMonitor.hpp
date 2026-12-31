@@ -1,6 +1,6 @@
 #pragma once
 
-// Per-process energy accounting
+// Energy accounting backends have explicit process or package scope.
 //
 // macOS: proc_pid_rusage(RUSAGE_INFO_V6).ri_energy_nj — cumulative energy
 //        (nanojoules) attributed to this process since launch
@@ -26,14 +26,40 @@
 #endif
 
 struct EnergyMetrics {
-    std::optional<double> cpu_total_mj;
+    std::optional<double> energy_mj;
 };
+
+enum class EnergyBackendScope {
+    Process,
+    Package,
+    Unavailable
+};
+
+inline EnergyBackendScope energy_backend_scope() {
+#if defined(__APPLE__)
+    return EnergyBackendScope::Process;
+#elif defined(__linux__)
+    return EnergyBackendScope::Package;
+#else
+    return EnergyBackendScope::Unavailable;
+#endif
+}
+
+inline const char* energy_backend_scope_name() {
+#if defined(__APPLE__)
+    return "process";
+#elif defined(__linux__)
+    return "package/system";
+#else
+    return "unavailable";
+#endif
+}
 
 inline const char* energy_backend_name() {
 #if defined(__APPLE__)
-    return "proc_pid_rusage (ri_energy_nj)";
+    return "proc_pid_rusage_ri_energy_nj";
 #elif defined(__linux__)
-    return "RAPL intel-rapl:0 (energy_uj)";
+    return "linux_rapl_package_energy_uj";
 #else
     return "unavailable";
 #endif
@@ -60,7 +86,7 @@ public:
         // Both backends can wrap/reset on overflow; don't report garbage
         if (delta < 0) return m;
 
-        m.cpu_total_mj = static_cast<double>(delta) / 1e6;
+        m.energy_mj = static_cast<double>(delta) / 1e6;
         return m;
     }
 

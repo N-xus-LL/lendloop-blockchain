@@ -1,18 +1,23 @@
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <exception>
 #include <filesystem>
 #include <functional>
 #include <iostream>
 #include <limits>
 #include <mpi.h>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
+#include "ActiveEnergyReduction.hpp"
 #include "Block.hpp"
 #include "BlockSerialization.hpp"
 #include "Miner.hpp"
 #include "Separators.hpp"
+#include "SharedStopSignal.hpp"
 #include "TestReporting.hpp"
 
 namespace {
@@ -20,7 +25,9 @@ namespace {
 constexpr std::array mpiTestNames{
     "Constructor Validation",
     "Candidate Broadcast and Mining",
-    "Nonce Range Exhaustion"
+    "Shared Stop Signal",
+    "Nonce Range Exhaustion",
+    "Six-Rank Subgroup Orchestration"
 };
 
 void check(bool condition, const char* message) {
@@ -47,12 +54,61 @@ void checkAllRanks(bool localCondition, const char* message) {
     check(all == 1U, message);
 }
 
+std::unique_ptr<SharedStopSignal> createSharedStopSignal(const MpiRank rank) {
+    std::string name = rank == 0 ? SharedStopSignal::uniqueName() : std::string{};
+    std::uint64_t nameLength = name.size();
+    checkMpi(MPI_Bcast(&nameLength, 1, MPI_UINT64_T, 0, MPI_COMM_WORLD),
+             "MPI_Bcast(shared signal name size)");
+    check(nameLength > 0 && nameLength <= static_cast<std::uint64_t>(std::numeric_limits<int>::max()),
+          "Shared signal name has an invalid size");
+    std::vector<char> nameBuffer(static_cast<std::size_t>(nameLength));
+    if (rank == 0) std::copy(name.begin(), name.end(), nameBuffer.begin());
+    checkMpi(MPI_Bcast(nameBuffer.data(), static_cast<int>(nameLength), MPI_CHAR, 0, MPI_COMM_WORLD),
+             "MPI_Bcast(shared signal name)");
+    name.assign(nameBuffer.begin(), nameBuffer.end());
+
+    std::unique_ptr<SharedStopSignal> signal;
+    int created = 1;
+    if (rank == 0) {
+        try {
+            signal = SharedStopSignal::create(name);
+        } catch (const std::exception& error) {
+            std::cerr << "[MPI rank 0] Could not create shared stop signal: " << error.what() << '\n';
+            created = 0;
+        }
+    }
+    checkMpi(MPI_Bcast(&created, 1, MPI_INT, 0, MPI_COMM_WORLD),
+             "MPI_Bcast(shared signal creation status)");
+    check(created != 0, "Could not create the shared stop signal");
+
+    int localOpenFailure = 0;
+    if (rank != 0) {
+        try {
+            signal = SharedStopSignal::open(name);
+        } catch (...) {
+            localOpenFailure = 1;
+        }
+    }
+    int anyOpenFailure = 0;
+    checkMpi(MPI_Allreduce(&localOpenFailure, &anyOpenFailure, 1, MPI_INT, MPI_MAX, MPI_COMM_WORLD),
+             "MPI_Allreduce(shared signal open status)");
+    if (anyOpenFailure) {
+        if (rank == 0) SharedStopSignal::unlinkName(name);
+        throw std::runtime_error("An MPI rank could not open the shared stop signal");
+    }
+    if (rank == 0) SharedStopSignal::unlinkName(name);
+    return signal;
+}
+
 void testCandidateBroadcastAndRepeatedMining(MpiRank rank, MpiWorldSize worldSize) {
-    MPIMiner miner(2, rank, worldSize);
+    auto sharedStopSignal = createSharedStopSignal(rank);
+    MPIMiner miner(2, MPI_COMM_WORLD, MPI_COMM_WORLD, rank, worldSize, {}, sharedStopSignal.get());
 
     // Rank 0 supplies the real candidate. Other ranks intentionally pass
     // different data: MPIMiner must replace it with rank 0's broadcast.
     for (std::uint64_t round = 0; round < 3; ++round) {
+        if (rank == 0) sharedStopSignal->reset();
+        checkMpi(MPI_Barrier(MPI_COMM_WORLD), "MPI_Barrier(shared signal reset)");
         Block candidate;
         if (rank == 0) {
             candidate = Block(
@@ -82,6 +138,7 @@ void testCandidateBroadcastAndRepeatedMining(MpiRank rank, MpiWorldSize worldSiz
             && block.previousHash == (round == 0 ? "genesis-hash" : "previous-block-hash")
             && block.difficulty == 1
             && block.nonce == result.nonce
+            && sharedStopSignal->winningRank() < worldSize
             && block.hash == block.calculateHash()
             && block.meetsDifficulty(block.hash);
 
@@ -104,6 +161,41 @@ void testCandidateBroadcastAndRepeatedMining(MpiRank rank, MpiWorldSize worldSiz
     }
 }
 
+void testRemoteStopCancellation(MpiRank rank, MpiWorldSize worldSize) {
+    check(worldSize == 6, "Shared stop cancellation test requires exactly six ranks");
+    auto sharedStopSignal = createSharedStopSignal(rank);
+    if (rank == 0) sharedStopSignal->reset();
+    checkMpi(MPI_Barrier(MPI_COMM_WORLD), "MPI_Barrier(shared cancellation reset)");
+
+    MPIMiner miner(1, MPI_COMM_WORLD, MPI_COMM_WORLD, rank, worldSize, {}, sharedStopSignal.get());
+    Block candidate;
+    if (rank == 0)
+        candidate = Block(1, 1700000150, "shared stop cancellation", "previous-hash", 64);
+    std::unique_ptr<PreparedMining> session = miner.prepareMining(candidate);
+    checkMpi(MPI_Barrier(MPI_COMM_WORLD), "MPI_Barrier(shared cancellation start)");
+    session->start();
+
+    std::thread stopThread;
+    if (rank == 0) {
+        stopThread = std::thread([&sharedStopSignal] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            sharedStopSignal->requestStop();
+        });
+    }
+    MiningResult localResult = session->joinWorkers();
+    if (stopThread.joinable()) stopThread.join();
+    checkAllRanks(sharedStopSignal->isStopped(), "Remote stop request was not visible to every MPI rank");
+    session->synchronize();
+
+    bool reportedExhaustion = false;
+    try {
+        (void)session->selectProof(std::move(localResult));
+    } catch (const std::overflow_error&) {
+        reportedExhaustion = true;
+    }
+    checkAllRanks(reportedExhaustion, "Cancelled MPI mining did not report the missing proof on every rank");
+}
+
 void testNonceRangeExhaustion(MpiRank rank, MpiWorldSize worldSize) {
     constexpr std::size_t workers = 2;
 
@@ -113,7 +205,7 @@ void testNonceRangeExhaustion(MpiRank rank, MpiWorldSize worldSize) {
     const std::uint64_t totalWorkers =
         static_cast<std::uint64_t>(worldSize) * static_cast<std::uint64_t>(workers);
     const NonceRange tinyRange{0, 1, totalWorkers - 1};
-    MPIMiner miner(workers, rank, worldSize, tinyRange);
+    MPIMiner miner(workers, MPI_COMM_WORLD, MPI_COMM_WORLD, rank, worldSize, tinyRange);
 
     Block candidate;
     if (rank == 0) {
@@ -149,7 +241,7 @@ void testNonceRangeExhaustion(MpiRank rank, MpiWorldSize worldSize) {
 void testInvalidConstructorArguments(MpiRank rank, MpiWorldSize worldSize) {
     bool rejectedZeroWorkers = false;
     try {
-        MPIMiner invalid(0, rank, worldSize);
+        MPIMiner invalid(0, MPI_COMM_WORLD, MPI_COMM_WORLD, rank, worldSize);
     } catch (const std::invalid_argument&) {
         rejectedZeroWorkers = true;
     }
@@ -157,11 +249,84 @@ void testInvalidConstructorArguments(MpiRank rank, MpiWorldSize worldSize) {
 
     bool rejectedInvalidRank = false;
     try {
-        MPIMiner invalid(1, worldSize, worldSize);
+        MPIMiner invalid(1, MPI_COMM_WORLD, MPI_COMM_WORLD, worldSize, worldSize);
     } catch (const std::invalid_argument&) {
         rejectedInvalidRank = true;
     }
     check(rejectedInvalidRank, "MPIMiner accepted an out-of-range rank");
+}
+
+void testSubgroupOrchestration(const MpiRank rank, const MpiWorldSize worldSize) {
+    check(worldSize == 6, "Subgroup orchestration test requires exactly six world ranks");
+    constexpr std::array<std::size_t, 4> subgroupSizes{1, 2, 4, 6};
+    auto sharedStopSignal = createSharedStopSignal(rank);
+
+    for (const std::size_t subgroupSize : subgroupSizes) {
+        if (rank == 0) sharedStopSignal->reset();
+        checkMpi(MPI_Barrier(MPI_COMM_WORLD), "MPI_Barrier(test shared signal reset)");
+        MPI_Comm subgroup = MPI_COMM_NULL;
+        const int color = rank < subgroupSize ? 0 : MPI_UNDEFINED;
+        checkMpi(MPI_Comm_split(MPI_COMM_WORLD, color, static_cast<int>(rank), &subgroup),
+                 "MPI_Comm_split(test subgroup)");
+
+        if (rank < subgroupSize) {
+            int subgroupRank = -1;
+            int actualSize = 0;
+            checkMpi(MPI_Comm_rank(subgroup, &subgroupRank), "MPI_Comm_rank(test subgroup)");
+            checkMpi(MPI_Comm_size(subgroup, &actualSize), "MPI_Comm_size(test subgroup)");
+            check(subgroupRank == static_cast<int>(rank), "Subgroup rank must follow world-rank order");
+            check(actualSize == static_cast<int>(subgroupSize), "Unexpected subgroup size");
+
+            const ActiveEnergyTotal totalEnergy = sumActiveRankEnergy(
+                static_cast<double>(subgroupRank + 1), subgroup);
+            const double expectedEnergy = static_cast<double>(subgroupSize * (subgroupSize + 1) / 2);
+            check(totalEnergy.available && totalEnergy.joules == expectedEnergy,
+                  "Active-rank process energies must be summed only within the subgroup");
+            const std::optional<double> localEnergy = subgroupRank == 0
+                ? std::nullopt : std::optional<double>(static_cast<double>(subgroupRank + 1));
+            const ActiveEnergyTotal unavailableEnergy = sumActiveRankEnergy(localEnergy, subgroup);
+            check(!unavailableEnergy.available,
+                  "A missing active-rank energy reading must make the subgroup total unavailable");
+
+            const std::size_t workers = 12 / subgroupSize;
+            MPIMiner miner(workers, subgroup,
+                           subgroupSize == 6 ? MPI_COMM_WORLD : subgroup,
+                           static_cast<MpiRank>(subgroupRank), static_cast<MpiWorldSize>(actualSize),
+                           {}, sharedStopSignal.get());
+            Block candidate;
+            if (rank == 0)
+                candidate = Block(1, 1700000200, "subgroup test", "previous-hash", 1);
+            const MiningResult result = miner.tryMine(candidate);
+            check(result.found && result.block.meetsDifficulty(result.block.calculateHash()),
+                  "A subgroup did not select a valid proof");
+            checkMpi(MPI_Comm_free(&subgroup), "MPI_Comm_free(test subgroup)");
+        } else {
+            int releaseValue = 0;
+            const int tag = 800 + static_cast<int>(subgroupSize * 6 + rank);
+            checkMpi(MPI_Recv(&releaseValue, 1, MPI_INT, 0, tag, MPI_COMM_WORLD, MPI_STATUS_IGNORE),
+                     "MPI_Recv(test RELEASE)");
+            check(releaseValue == static_cast<int>(subgroupSize), "Received an invalid RELEASE message");
+        }
+
+        if (rank == 0) {
+            for (std::size_t idleRank = subgroupSize; idleRank < worldSize; ++idleRank) {
+                const int releaseValue = static_cast<int>(subgroupSize);
+                const int tag = 800 + static_cast<int>(subgroupSize * 6 + idleRank);
+                checkMpi(MPI_Send(&releaseValue, 1, MPI_INT, static_cast<int>(idleRank), tag, MPI_COMM_WORLD),
+                         "MPI_Send(test RELEASE)");
+            }
+        }
+        if (subgroupSize != 6)
+            checkMpi(MPI_Barrier(MPI_COMM_WORLD), "MPI_Barrier(test subgroup release)");
+
+        const std::uint32_t winnerRank = sharedStopSignal->winningRank();
+        if (subgroupSize == 1)
+            checkAllRanks(winnerRank == SharedStopSignal::noWinner,
+                          "A single-rank MPI run should not publish through the shared stop signal");
+        else
+            checkAllRanks(winnerRank < subgroupSize,
+                          "A multi-rank MPI run did not publish its winner through the shared stop signal");
+    }
 }
 
 struct MpiTest {
@@ -230,7 +395,13 @@ int runMpiTests(
             testCandidateBroadcastAndRepeatedMining(rank, worldSize);
         }},
         {mpiTestNames[2], [&] {
+            testRemoteStopCancellation(rank, worldSize);
+        }},
+        {mpiTestNames[3], [&] {
             testNonceRangeExhaustion(rank, worldSize);
+        }},
+        {mpiTestNames[4], [&] {
+            testSubgroupOrchestration(rank, worldSize);
         }}
     };
 
@@ -247,7 +418,7 @@ int runMpiTests(
 }
 
 int runSpawnedTests(const std::string& executablePath) {
-    constexpr std::array processCounts{2, 4};
+    constexpr std::array processCounts{6};
     constexpr std::size_t reportSize = mpiTestNames.size() + 1;
     bool firstProcessCount = true;
 

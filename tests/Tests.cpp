@@ -218,7 +218,7 @@ void testMinerFactory() {
         check(false, "Accepted zero workers");
     } catch (const std::invalid_argument&) {}
 
-    auto mpi = MinerFactory::create(MpiMiningSettings{1}, 0, 1);
+    auto mpi = MinerFactory::create(MpiMiningSettings{1}, MPI_COMM_WORLD, MPI_COMM_WORLD, 0, 1);
     check(dynamic_cast<MPIMiner*>(mpi.get()) != nullptr,
           "Factory did not create the MPI strategy");
 
@@ -229,6 +229,21 @@ void testMinerFactory() {
     auto thr = MinerFactory::create(ThreadedMiningSettings{2});
     check(dynamic_cast<ThreadedMiner*>(thr.get()) != nullptr,
           "Threads factory returned wrong type");
+}
+
+void testReadyGatedWorkerPool() {
+    ThreadedMiner miner(12);
+    const Block candidate(1, 0, "ready-gated test", "previous-hash", 0);
+    std::unique_ptr<PreparedMining> session = miner.prepareMining(candidate);
+    try {
+        (void)session->joinWorkers();
+        check(false, "A ready-gated pool joined before release");
+    } catch (const std::logic_error&) {}
+
+    session->start();
+    const MiningResult result = session->joinWorkers();
+    check(result.found && result.block.meetsDifficulty(result.block.calculateHash()),
+          "Released worker pool failed to return a valid local proof");
 }
 
 void testConfig() {
@@ -444,6 +459,7 @@ int main() {
     std::vector<Test> tests{
         {"Configuration", testConfig},
         {"Miner Factory", testMinerFactory},
+        {"Ready-Gated Worker Pool", testReadyGatedWorkerPool},
         {"Nonce Range Arithmetic", testNonceRangeArithmetic},
         {"Adaptive Difficulty", testAdaptiveDifficulty},
         {"Block Rejection", testRejection},

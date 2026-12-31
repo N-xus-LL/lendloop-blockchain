@@ -2,8 +2,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
+#include <mpi.h>
 #include <stdexcept>
 #include "Block.hpp"
+
+class SharedStopSignal;
 
 using MpiRank = std::uint32_t;
 using MpiWorldSize = std::uint32_t;
@@ -25,7 +29,9 @@ struct MiningResult {
 class Miner {
 public:
     virtual ~Miner() = default;
-    [[nodiscard]] virtual MiningResult tryMine(const Block& candidate) const = 0;
+    [[nodiscard]] virtual std::unique_ptr<class PreparedMining> prepareMining(const Block& candidate) const = 0;
+
+    [[nodiscard]] MiningResult tryMine(const Block& candidate) const;
 
     [[nodiscard]] Block mine(const Block& candidate) const {
         MiningResult mr = tryMine(candidate);
@@ -43,10 +49,21 @@ private:
     NonceRange nonceRange_;
 };
 
+class PreparedMining {
+public:
+    virtual ~PreparedMining() = default;
+    virtual void start() = 0;
+    [[nodiscard]] virtual MiningResult joinWorkers() = 0;
+    virtual void synchronize() {}
+    [[nodiscard]] virtual MiningResult selectProof(MiningResult localResult) {
+        return localResult;
+    }
+};
+
 class SequentialMiner final : public Miner {
 public:
     explicit SequentialMiner(const NonceRange &range = {}) : Miner(range) {}
-    [[nodiscard]] MiningResult tryMine(const Block& candidate) const override;
+    [[nodiscard]] std::unique_ptr<PreparedMining> prepareMining(const Block& candidate) const override;
 };
 
 class ThreadedMiner final : public Miner {
@@ -55,7 +72,7 @@ public:
     : Miner(range), workerCount_(workerCount) {
         if (workerCount == 0) throw std::invalid_argument("Number of workers must be positive");
     }
-    [[nodiscard]] MiningResult tryMine(const Block& candidate) const override;
+    [[nodiscard]] std::unique_ptr<PreparedMining> prepareMining(const Block& candidate) const override;
 
 private:
     std::size_t workerCount_;
@@ -63,15 +80,26 @@ private:
 
 class MPIMiner final : public Miner {
 public:
-    MPIMiner(std::size_t workerCount, MpiRank rank, MpiWorldSize worldSize, const NonceRange &range = {})
-    : Miner(range), workerCount_(workerCount), rank_(rank), worldSize_(worldSize) {
+    MPIMiner(std::size_t workerCount, MPI_Comm communicator, MPI_Comm completionCommunicator,
+             MpiRank rank, MpiWorldSize groupSize,
+             const NonceRange &range = {}, SharedStopSignal* sharedStopSignal = nullptr)
+    : Miner(range), workerCount_(workerCount), communicator_(communicator),
+      completionCommunicator_(completionCommunicator), rank_(rank), groupSize_(groupSize),
+      sharedStopSignal_(sharedStopSignal) {
         if (workerCount == 0) throw std::invalid_argument("Number of workers must be positive");
-        if (worldSize == 0 || rank >= worldSize)
-            throw std::invalid_argument("Invalid MPI rank or world size");
+        if (communicator == MPI_COMM_NULL) throw std::invalid_argument("MPI communicator must not be null");
+        if (completionCommunicator == MPI_COMM_NULL)
+            throw std::invalid_argument("MPI completion communicator must not be null");
+        if (groupSize == 0 || rank >= groupSize)
+            throw std::invalid_argument("Invalid MPI subgroup rank or size");
     }
-    [[nodiscard]] MiningResult tryMine(const Block& candidate) const override;
+    [[nodiscard]] std::unique_ptr<PreparedMining> prepareMining(const Block& candidate) const override;
+
 private:
     std::size_t workerCount_;
+    MPI_Comm communicator_;
+    MPI_Comm completionCommunicator_;
     MpiRank rank_;
-    MpiWorldSize worldSize_;
+    MpiWorldSize groupSize_;
+    SharedStopSignal* sharedStopSignal_;
 };
